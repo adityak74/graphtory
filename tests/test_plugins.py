@@ -45,3 +45,24 @@ def test_claude_imports():
     from graphtory.adapters.claude import ClaudeAdapter
 
     assert ClaudeAdapter.capabilities
+
+
+def _msgs(text="hi", error=None, **res):
+    from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
+
+    kw = dict(subtype="success", duration_ms=0, duration_api_ms=0, is_error=False, num_turns=1, session_id="s")
+    kw.update(res)
+    return [AssistantMessage(content=[TextBlock(text=text)], model="m", error=error), ResultMessage(**kw)]
+
+
+def test_to_result():
+    from graphtory.adapters.claude import to_result
+
+    assert to_result(False, _msgs()).status == "pass"
+    assert to_result(True, _msgs("x\nVERDICT: FAIL")).status == "fail"
+    assert to_result(False, _msgs("", is_error=True, subtype="error_during_execution")).status == "fail"
+    assert to_result(False, _msgs()[:1]).status == "fail"  # no ResultMessage
+    with pytest.raises(CapExceeded, match="billing_error"):
+        to_result(False, _msgs(error="billing_error"))
+    with pytest.raises(CapExceeded, match="http 429"):
+        to_result(False, _msgs(is_error=True, api_error_status=429))
