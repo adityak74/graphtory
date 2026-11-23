@@ -1,0 +1,185 @@
+from datetime import timedelta
+
+from temporalio import workflow
+from temporalio.common import RetryPolicy
+from temporalio.exceptions import ActivityError, ApplicationError
+
+with workflow.unsafe.imports_passed_through():
+    from graphtory.plan import GATE_KINDS, Edge, Node, Plan
+
+TASK_QUEUE = "graphtory"
+SELF_GUARDED = {"team_review", "merge_gate"}
+_SHORT = timedelta(seconds=30)
+_RETRY3 = RetryPolicy(maximum_attempts=3)
+
+
+@workflow.defn
+class TaskWorkflow:
+    def __init__(self) -> None:
+        self.nodes: dict[str, Node] = {}
+        self.edges: list[Edge] = []
+        self.current: str | None = None
+        self.waiting_gate: str | None = None
+        self.decision: tuple[str, str, str] | None = None  # (status, user, reason)
+        self.paused = False
+        self.resumed = False
+        self.killed = False
+        self.loops: dict[str, int] = {}
+        self.pending: list[tuple[str, str | None, dict]] = []  # events queued by signal handlers
+        self.seq = 0
+        self.requester, self.solo, self.run_id = "", False, ""  # set in run(); defaults guard early signals
+
+    @workflow.run
+    async def run(self, plan_json: str, requester: str, solo: bool = False, repo: str = ".",
+                  mcp_url: str = "http://127.0.0.1:7801/mcp") -> str:
+        plan = Plan.model_validate_json(plan_json)
+        self.nodes = {n.id: n for n in plan.nodes}
+        self.edges = list(plan.edges)
+        self.requester, self.solo = requester, solo
+        self.run_id = workflow.info().workflow_id
+        visits: dict[str, int] = {}
+        self._emit("run_started", None, {"plan": plan_json, "requester": requester})
+        nid = plan.nodes[0].id
+        while True:
+            self.current, node = nid, self.nodes[nid]
+            visits[nid] = visits.get(nid, 0) + 1
+            self._emit("node_started", nid, {})
+            await self._flush()
+            output = None
+            if node.kind in GATE_KINDS:
+                status = await self._gate(nid)
+            elif node.kind == "verify":
+                res = await workflow.execute_activity(
+                    "run_verify", {"run_id": self.run_id, "node": node.model_dump(), "repo": repo},
+                    start_to_close_timeout=timedelta(minutes=30), retry_policy=_RETRY3)
+                status, output = res["status"], res["results"]
+            else:
+                status, output = await self._run_node(node, repo, mcp_url, visits[nid])
+            if self.killed:
+                return await self._finish("killed")
+            self._emit("node_finished", nid, {"status": status, "output": output})
+            # a rejection never rides an `always` edge, so a gate with no `rejected` edge ends the run
+            edge = next((e for e in self.edges if e.src == nid and
+                         (e.when == status or (e.when == "always" and status != "rejected"))), None)
+            if edge is None:
+                return await self._finish("pass" if status in ("pass", "approved") else "fail")
+            if edge.max_loops is not None:
+                key = f"{edge.src}->{edge.dst}:{edge.when}"
+                n = self.loops.get(key, 0) + 1
+                if n > edge.max_loops:
+                    await self._pause(nid, f"loop cap {edge.max_loops} hit on {key}")
+                    if self.killed:
+                        return await self._finish("killed")
+                    n = 0
+                self.loops[key] = n
+            nid = edge.dst
+
+    async def _run_node(self, node: Node, repo: str, mcp_url: str, visit: int) -> tuple[str, object]:
+        while not self.killed:
+            try:
+                res = await workflow.execute_activity(
+                    "run_node", {"run_id": self.run_id, "node": node.model_dump(), "repo": repo,
+                                 "mcp_url": mcp_url, "visit": visit},
+                    start_to_close_timeout=timedelta(hours=1), retry_policy=_RETRY3)
+                return res["status"], res["output"]
+            except ActivityError as e:
+                if not (isinstance(e.cause, ApplicationError) and e.cause.type == "CapExceeded"):
+                    raise
+                await self._pause(node.id, e.cause.message)
+        return "fail", None
+
+    async def _gate(self, nid: str) -> str:
+        self.waiting_gate, self.decision = nid, None
+        self._emit("gate_waiting", nid, {})
+        await self._wait(lambda: self.decision is not None)
+        self.waiting_gate = None
+        if self.killed:
+            return "rejected"
+        status, user, reason = self.decision
+        self._emit("gate_decided", nid, {"decision": status, "user": user, "reason": reason})
+        return status
+
+    async def _pause(self, nid: str, reason: str) -> None:
+        self.paused, self.resumed = True, False  # resumes sent before this point are discarded
+        self._emit("paused", nid, {"reason": reason})
+        await self._flush()
+        await workflow.execute_activity("notify", {"run_id": self.run_id, "node_id": nid, "reason": reason},
+                                        start_to_close_timeout=_SHORT, retry_policy=_RETRY3)
+        await self._wait(lambda: self.resumed)
+        self.paused = False
+        if not self.killed:
+            self._emit("resumed", nid, {})
+
+    async def _wait(self, cond) -> None:
+        """Wait for cond (or kill), flushing events queued by signal handlers as they arrive."""
+        while True:
+            await self._flush()
+            if self.killed or cond():
+                return
+            await workflow.wait_condition(lambda: self.killed or cond() or bool(self.pending))
+
+    async def _finish(self, status: str) -> str:
+        self._emit("run_finished", None, {"status": status})
+        await self._flush()
+        return status
+
+    def _emit(self, typ: str, node_id: str | None, data: dict) -> None:
+        self.pending.append((typ, node_id, data))
+
+    async def _flush(self) -> None:
+        while self.pending:
+            typ, node_id, data = self.pending.pop(0)
+            self.seq += 1
+            ev = {"seq": self.seq, "run_id": self.run_id, "type": typ, "node_id": node_id, "data": data}
+            try:
+                await workflow.execute_activity("record_event", ev, start_to_close_timeout=_SHORT,
+                                                retry_policy=_RETRY3)
+            except ActivityError:
+                workflow.logger.warning("record_event failed for seq %s", self.seq)
+
+    def _decide(self, node_id: str, user: str, status: str, reason: str) -> None:
+        kind = self.nodes[node_id].kind if node_id in self.nodes else None
+        # ponytail: solo fallback is spec gap 4
+        if node_id != self.waiting_gate or self.decision is not None or (
+                kind in SELF_GUARDED and user == self.requester and not self.solo):
+            self._emit("gate_ignored", node_id, {"decision": status, "user": user})
+            return
+        self.decision = (status, user, reason)
+
+    @workflow.signal
+    def approve(self, node_id: str, user: str) -> None:
+        self._decide(node_id, user, "approved", "")
+
+    @workflow.signal
+    def reject(self, node_id: str, user: str, reason: str) -> None:
+        self._decide(node_id, user, "rejected", reason)
+
+    @workflow.signal
+    def resume(self) -> None:
+        if self.paused:
+            self.resumed = True
+
+    @workflow.signal
+    def kill(self) -> None:
+        self.killed = True
+
+    @workflow.signal
+    def add_node(self, node_json: str, after: str) -> None:
+        try:
+            node = Node.model_validate_json(node_json)
+        except ValueError:
+            self._emit("gate_ignored", after, {"add_node": "invalid node json"})
+            return
+        if after not in self.nodes or node.id in self.nodes:
+            self._emit("gate_ignored", after, {"add_node": node.id})
+            return
+        old = [e for e in self.edges if e.src == after]
+        self.edges = [e for e in self.edges if e.src != after] + [Edge(src=after, dst=node.id)] + [
+            Edge(src=node.id, dst=e.dst, when=e.when, max_loops=e.max_loops) for e in old]
+        self.nodes[node.id] = node
+        self._emit("node_added", node.id, {"node": node.model_dump(), "after": after})
+
+    @workflow.query
+    def state(self) -> dict:
+        return {"current": self.current, "waiting_gate": self.waiting_gate, "paused": self.paused,
+                "loops": dict(self.loops)}
