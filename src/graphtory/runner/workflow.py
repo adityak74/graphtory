@@ -46,15 +46,19 @@ class TaskWorkflow:
             self._emit("node_started", nid, {})
             await self._flush()
             output = None
-            if node.kind in GATE_KINDS:
-                status = await self._gate(nid)
-            elif node.kind == "verify":
-                res = await workflow.execute_activity(
-                    "run_verify", {"run_id": self.run_id, "node": node.model_dump(), "repo": repo},
-                    start_to_close_timeout=timedelta(minutes=30), retry_policy=_RETRY3)
-                status, output = res["status"], res["results"]
-            else:
-                status, output = await self._run_node(node, repo, mcp_url, visits[nid])
+            try:
+                if node.kind in GATE_KINDS:
+                    status = await self._gate(nid)
+                elif node.kind == "verify":
+                    res = await workflow.execute_activity(
+                        "run_verify", {"run_id": self.run_id, "node": node.model_dump(), "repo": repo},
+                        start_to_close_timeout=timedelta(minutes=30), retry_policy=_RETRY3)
+                    status, output = res["status"], res["results"]
+                else:
+                    status, output = await self._run_node(node, repo, mcp_url, visits[nid])
+            except ActivityError as e:  # infra failure: end the run, never follow loop-back edges
+                self._emit("node_finished", nid, {"status": "fail", "output": str(e.cause or e)[:500]})
+                return await self._finish("fail")
             if self.killed:
                 return await self._finish("killed")
             self._emit("node_finished", nid, {"status": status, "output": output})
@@ -103,8 +107,11 @@ class TaskWorkflow:
         self.paused, self.resumed = True, False  # resumes sent before this point are discarded
         self._emit("paused", nid, {"reason": reason})
         await self._flush()
-        await workflow.execute_activity("notify", {"run_id": self.run_id, "node_id": nid, "reason": reason},
-                                        start_to_close_timeout=_SHORT, retry_policy=_RETRY3)
+        try:
+            await workflow.execute_activity("notify", {"run_id": self.run_id, "node_id": nid, "reason": reason},
+                                            start_to_close_timeout=_SHORT, retry_policy=_RETRY3)
+        except ActivityError:  # best-effort: a failed notification must not fail or hang the run
+            workflow.logger.warning("notify failed for %s", nid)
         await self._wait(lambda: self.resumed)
         self.paused = False
         if not self.killed:

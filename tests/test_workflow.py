@@ -14,8 +14,9 @@ PLAN = bugfix_plan("t1", "Fix bug", "pytest").model_dump_json()
 
 
 class Stubs:
-    def __init__(self, script=None):
+    def __init__(self, script=None, notify_fails=False):
         self.script = {k: list(v) for k, v in (script or {}).items()}
+        self.notify_fails = notify_fails
         self.seen, self.events, self.notes = [], [], []
 
     def acts(self):
@@ -26,6 +27,8 @@ class Stubs:
             status = self.script[nid].pop(0) if self.script.get(nid) else "pass"
             if status == "cap":
                 raise ApplicationError("cap hit", type="CapExceeded", non_retryable=True)
+            if status == "boom":
+                raise ApplicationError("disk on fire", non_retryable=True)
             return {"status": status, "output": f"out:{nid}"}
 
         @activity.defn(name="run_verify")
@@ -39,6 +42,8 @@ class Stubs:
         @activity.defn(name="notify")
         async def notify(msg: dict) -> None:
             self.notes.append(msg)
+            if self.notify_fails:
+                raise ApplicationError("smtp down", non_retryable=True)
 
         return [run_node, run_verify, record_event, notify]
 
@@ -46,9 +51,9 @@ class Stubs:
         return [e["type"] for e in self.events]
 
 
-def run(body, script=None, solo=False):
+def run(body, script=None, solo=False, notify_fails=False):
     async def main():
-        stubs = Stubs(script)
+        stubs = Stubs(script, notify_fails)
         async with await WorkflowEnvironment.start_time_skipping() as env:
             tq = f"tq-{uuid.uuid4()}"
             async with Worker(env.client, task_queue=tq, workflows=[TaskWorkflow], activities=stubs.acts()):
@@ -132,8 +137,7 @@ def test_stray_signal_ignored():
     run(body)
 
 
-def test_loop_cap_pauses():
-    async def body(h, stubs):
+async def loop_cap_body(h, stubs):
         await until(h, gate("plan_gate"))
         await h.signal(TaskWorkflow.resume)  # stray resume: ignored, must not satisfy the later pause
         await h.signal(TaskWorkflow.approve, args=["plan_gate", "alice"])
@@ -151,7 +155,24 @@ def test_loop_cap_pauses():
         await h.signal(TaskWorkflow.approve, args=["merge_gate", "bob"])
         assert await h.result() == "pass"
         assert len(stubs.notes) == 1 and "resumed" in stubs.types()
-    run(body)
+
+
+def test_loop_cap_pauses():
+    run(loop_cap_body)
+
+
+def test_notify_failure_is_best_effort():
+    run(loop_cap_body, notify_fails=True)
+
+
+def test_activity_failure_fails_run():
+    async def body(h, stubs):
+        assert await h.result() == "fail"
+        fin = [e for e in stubs.events if e["type"] == "node_finished" and e["node_id"] == "context"]
+        assert fin[-1]["data"]["status"] == "fail" and "disk on fire" in fin[-1]["data"]["output"]
+        assert stubs.events[-1]["type"] == "run_finished" and stubs.events[-1]["data"] == {"status": "fail"}
+        assert "plan_gate" not in [e["node_id"] for e in stubs.events]
+    run(body, script={"context": ["boom"]})
 
 
 def test_add_node_runs_it():
