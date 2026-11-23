@@ -1,0 +1,29 @@
+from graphtory.dsl import Graph
+from graphtory.plan import Plan, Signal
+
+VERDICT = "End your reply with a final line `VERDICT: PASS` or `VERDICT: FAIL`."
+
+
+def bugfix_plan(task_id: str, title: str, test_cmd: str, agent: str = "claude") -> Plan:
+    g = Graph(task_id, title)
+    g.node("proposal", "proposal", agent=agent, prompt=f"Write a short spec for the fix: {title}. Cover root cause, approach and risks.")
+    g.node("context", "context", agent=agent, prompt=f"Gather the code context relevant to: {title}. List the files and functions involved.")
+    g.node("plan_gate", "plan_gate")
+    g.node("build", "build", agent=agent, prompt=f"Fix: {title}. Write a failing test first, then the minimal fix that makes it pass.")
+    g.node("review", "review", agent=agent, prompt=f"Review the change against the proposal for: {title}. {VERDICT}")
+    g.node("adversarial_review", "adversarial_review", agent=agent, prompt=f"Try to break the change for: {title}. Look for edge cases and regressions. {VERDICT}")
+    g.node("pr", "pr", agent=agent, prompt=f"Summarise the change for: {title} as a pull request description.")
+    g.node("team_review", "team_review")
+    g.node("merge_gate", "merge_gate")
+    g.node("merge", "merge")
+    g.node("verify", "verify", agent=agent, judge=True, locked=True,
+           prompt=f"Verify the fix for: {title}. Run the test suite and judge the results.",
+           signals=[Signal(id="tests", description="test suite passes", command=test_cmd)])
+    for a, b in [("proposal", "context"), ("context", "plan_gate"), ("plan_gate", "build"), ("build", "review"),
+                 ("review", "adversarial_review"), ("adversarial_review", "pr"), ("pr", "team_review"),
+                 ("merge_gate", "merge"), ("merge", "verify")]:
+        g.edge(a, b)
+    g.edge("team_review", "build", "rejected", 3)
+    g.edge("team_review", "merge_gate", "approved")
+    g.edge("verify", "build", "fail", 2)
+    return g.compile()

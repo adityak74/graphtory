@@ -1,0 +1,26 @@
+from graphtory.plan import GATE_KINDS
+from graphtory.templates.bugfix import bugfix_plan
+from graphtory.validate import validate
+
+
+def test_valid():
+    assert validate(bugfix_plan("t", "fix x", "pytest")) == []
+
+
+def test_loop_edge():
+    p = bugfix_plan("t", "fix x", "pytest")
+    e = next(e for e in p.edges if (e.src, e.dst) == ("team_review", "build"))
+    assert e.when == "rejected" and e.max_loops == 3
+
+
+def test_verify_signal():
+    n = bugfix_plan("t", "fix x", "pytest").node("verify")
+    assert n.signals[0].command == "pytest" and n.judge and n.locked
+
+
+def test_prompts():
+    p = bugfix_plan("t", "fix x", "pytest")
+    for n in p.nodes:
+        if n.kind not in GATE_KINDS and n.kind != "merge":
+            assert n.prompt.strip(), n.id
+            assert n.agent == "claude"
