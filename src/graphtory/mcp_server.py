@@ -30,7 +30,8 @@ def build_server(shared_db: str, notes_dir: str) -> FastMCP:
     @mcp.tool()
     def get_run_state(run_id: str) -> dict:
         with closing(proj()) as p:
-            return {"nodes": p.node_states(run_id), "facts": p.facts(run_id), "findings": p.findings(run_id)}
+            return {"nodes": p.node_states(run_id), "facts": p.facts(run_id), "findings": p.findings(run_id),
+                    "outputs": p.outputs(run_id)}
 
     @mcp.tool()
     def add_fact(run_id: str, text: str, source_node: str) -> str:

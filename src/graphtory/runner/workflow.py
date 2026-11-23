@@ -177,6 +177,11 @@ class TaskWorkflow:
         except ValueError:
             self._emit("gate_ignored", after, {"add_node": "invalid node json"})
             return
+        # splicing after a gate or a conditional edge would change routing semantics: refuse
+        if after in self.nodes and (self.nodes[after].kind in GATE_KINDS or any(
+                e.when != "always" for e in self.edges if e.src == after)):
+            self._emit("gate_ignored", after, {"add_node": node.id, "reason": "gate or conditional node"})
+            return
         if after not in self.nodes or node.id in self.nodes:
             self._emit("gate_ignored", after, {"add_node": node.id})
             return

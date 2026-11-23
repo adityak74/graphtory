@@ -113,6 +113,22 @@ def _creds(tmp_path, monkeypatch):
     return creds
 
 
+def test_kill_connect_fails_still_deletes_creds(tmp_path, monkeypatch):
+    creds = _creds(tmp_path, monkeypatch)
+    monkeypatch.setenv("TEMPORAL_ADDRESS", "127.0.0.1:1")
+    assert main(["kill"]) == 1
+    assert not creds.exists()
+
+
+def test_kill_deletes_creds_dir(tmp_path, monkeypatch):
+    _env(monkeypatch, tmp_path)
+    d = tmp_path / "home" / "deploy-creds"
+    d.mkdir(parents=True)
+    (d / "k").write_text("secret")
+    assert main(["kill"], client=_Client()) == 0
+    assert not d.exists()
+
+
 def test_kill_clean(tmp_path, monkeypatch):
     creds = _creds(tmp_path, monkeypatch)
     c = _Client(["a", "b"])
@@ -131,3 +147,15 @@ def test_kill_signal_fails_continues(tmp_path, monkeypatch):
     c = _Client(["a", "b"], fail_first=True)
     assert main(["kill"], client=c) == 1
     assert c.log == [("b", "kill")] and not creds.exists()
+
+
+def test_versioned_worker_starts():
+    from graphtory.cli import build_worker
+
+    async def body():
+        async with await WorkflowEnvironment.start_time_skipping() as env:
+            w = build_worker(env.client, versioned=True)
+            async with w:
+                await asyncio.sleep(0.5)
+
+    asyncio.run(body())

@@ -44,3 +44,15 @@ def test_bad_agent_rejected(server, bad):
         with pytest.raises(Exception) as e:
             call(server, name, {"agent": bad, **args})
         assert isinstance(e.value.__cause__, ValueError)
+
+
+def test_run_state_outputs(tmp_path):
+    from graphtory.projection import Projection
+
+    db = str(tmp_path / "s.db")
+    p = Projection(db)
+    p.apply({"seq": 1, "run_id": "r", "type": "node_finished", "node_id": "n1", "data": {"status": "pass", "output": "hello"}})
+    p.apply({"seq": 2, "run_id": "r", "type": "node_finished", "node_id": "v", "data": {"status": "pass", "output": [{"a": 1}]}})
+    p.close()
+    st = call(build_server(db, str(tmp_path / "n")), "get_run_state", {"run_id": "r"})
+    assert st["outputs"] == {"n1": "hello", "v": '[{"a": 1}]'}

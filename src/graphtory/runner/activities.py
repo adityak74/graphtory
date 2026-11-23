@@ -59,7 +59,10 @@ def _ensure_worktree(repo: str, run_id: str) -> str:
 
 def _commit(wt: str, node_id: str) -> str | None:
     """Return None on success/no-op, else the error text."""
-    if not _git("status", "--porcelain", cwd=wt).stdout.strip():
+    st = _git("status", "--porcelain", cwd=wt)
+    if st.returncode:
+        return st.stderr.strip() or "git status failed"
+    if not st.stdout.strip():
         return None
     for args in (["add", "-A"],
                  ["-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", f"graphtory: {node_id}"]):
@@ -73,6 +76,7 @@ def _commit(wt: str, node_id: str) -> str | None:
 def _merge(repo: str, run_id: str) -> dict:
     r = _git("merge", "--no-ff", "-m", f"graphtory merge {run_id}", f"graphtory/{run_id}", cwd=repo)
     if r.returncode:
+        _git("merge", "--abort", cwd=repo)  # never leave the user's checkout mid-merge
         return {"status": "fail", "output": (r.stderr + r.stdout)[-4000:]}
     return {"status": "pass", "output": r.stdout[-4000:]}
 
@@ -98,7 +102,9 @@ async def run_node(req: dict) -> dict:
             return json.loads(hit)
         wt = await ensure_worktree(repo, run_id)
         try:
-            res = await load_adapter(node.agent).run(node, node.prompt, wt, req["mcp_url"])
+            header = (f"Graphtory run_id={run_id} node_id={node.id}. "
+                      "Use the graphtory MCP tools (get_run_state) for prior outputs.\n\n")
+            res = await load_adapter(node.agent).run(node, header + node.prompt, wt, req["mcp_url"])
         except CapExceeded as e:
             raise ApplicationError(str(e) or "cap exceeded", type="CapExceeded", non_retryable=True) from e
         err = await asyncio.to_thread(_commit, wt, node.id)

@@ -187,6 +187,18 @@ def test_add_node_runs_it():
     run(body)
 
 
+def test_add_node_after_gate_refused():
+    async def body(h, stubs):
+        await until(h, gate("plan_gate"))
+        node = Node(id="lint", kind="custom", prompt="lint it").model_dump_json()
+        await h.signal(TaskWorkflow.add_node, args=[node, "plan_gate"])
+        await until(h, lambda s: "gate_ignored" in stubs.types())
+        assert await approve_all(h) == "pass"
+        assert "lint" not in stubs.seen and "node_added" not in stubs.types()
+        assert stubs.seen.index("build") > 0
+    run(body)
+
+
 def test_kill():
     async def body(h, stubs):
         await until(h, gate("plan_gate"))

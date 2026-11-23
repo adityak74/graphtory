@@ -41,6 +41,10 @@ class ClaudeAdapter:
         options = ClaudeAgentOptions(
             cwd=workdir,
             model=node.model,
+            permission_mode="acceptEdits",
+            setting_sources=[],  # don't inherit host user/project settings
+            allowed_tools=["Read", "Write", "Edit", "Glob", "Grep", "Bash", "mcp__graphtory"],
+            env={"GRAPHTORY_DB": "", "GRAPHTORY_HOME": ""},
             mcp_servers={"graphtory": {"type": "http", "url": mcp_url}},
         )
         msgs = [m async for m in query(prompt=prompt + (SUFFIX if review else ""), options=options)]

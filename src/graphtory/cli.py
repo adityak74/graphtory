@@ -67,8 +67,10 @@ def _parser() -> argparse.ArgumentParser:
 
 
 async def _amain(args, client: Client | None) -> int:
-    client = client or await Client.connect(os.environ.get("TEMPORAL_ADDRESS", "localhost:7233"))
     cmd = args.cmd
+    if cmd == "kill":
+        return await _kill(client)
+    client = client or await Client.connect(os.environ.get("TEMPORAL_ADDRESS", "localhost:7233"))
     if cmd == "worker":
         await build_worker(client).run()
     elif cmd == "run":
@@ -98,26 +100,32 @@ async def _amain(args, client: Client | None) -> int:
             await h.signal("reject", args=[args.node, user, args.reason])
     elif cmd == "resume":
         await client.get_workflow_handle(args.run_id).signal("resume")
-    elif cmd == "kill":
-        rc = 0
-        try:  # signal first; credential deletion in finally must not depend on Temporal
-            async for wf in client.list_workflows('WorkflowType = "TaskWorkflow" AND ExecutionStatus = "Running"'):
-                try:
-                    await client.get_workflow_handle(wf.id).signal("kill")
-                except Exception as e:
-                    rc = 1
-                    print(f"kill signal failed for {wf.id}: {e}", file=sys.stderr)
-        except Exception as e:
-            rc = 1
-            print(f"listing workflows failed: {e}", file=sys.stderr)
-        finally:
-            creds = os.path.join(graphtory_home(), "deploy-creds")
-            if os.path.isdir(creds) and not os.path.islink(creds):
-                shutil.rmtree(creds)
-            elif os.path.lexists(creds):
-                os.remove(creds)
-        return rc
     return 0
+
+
+async def _kill(client: Client | None) -> int:
+    rc = 0
+    creds = os.path.join(graphtory_home(), "deploy-creds")
+    try:  # revoke credentials first: must not depend on Temporal being reachable
+        if os.path.isdir(creds) and not os.path.islink(creds):
+            shutil.rmtree(creds)
+        elif os.path.lexists(creds):
+            os.remove(creds)
+    except OSError as e:
+        rc = 1
+        print(f"deleting {creds} failed: {e}", file=sys.stderr)
+    try:
+        client = client or await Client.connect(os.environ.get("TEMPORAL_ADDRESS", "localhost:7233"))
+        async for wf in client.list_workflows('WorkflowType = "TaskWorkflow" AND ExecutionStatus = "Running"'):
+            try:
+                await client.get_workflow_handle(wf.id).signal("kill")
+            except Exception as e:
+                rc = 1
+                print(f"kill signal failed for {wf.id}: {e}", file=sys.stderr)
+    except Exception as e:
+        rc = 1
+        print(f"temporal unavailable: {e}", file=sys.stderr)
+    return rc
 
 
 def _mcp() -> int:

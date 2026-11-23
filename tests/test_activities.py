@@ -147,3 +147,44 @@ def test_commit_failure_fails_uncached(env, monkeypatch):
         assert p.cache_get(A.hashlib.sha256(b"r1|build|1|p").hexdigest()) is None
     finally:
         p.close()
+
+
+def test_run_node_header(env, monkeypatch):
+    seen = []
+
+    class Spy:
+        async def run(self, node, prompt, workdir, mcp_url):
+            seen.append(prompt)
+            return AgentResult("pass", "ok")
+
+    monkeypatch.setattr(A, "load_adapter", lambda name: Spy())
+    run(A.run_node, req(env))
+    assert seen[0].startswith("Graphtory run_id=r1 node_id=build.") and "get_run_state" in seen[0]
+    assert seen[0].endswith("\n\np")
+
+
+def test_merge_conflict_aborts(env):
+    run(A.ensure_worktree, str(env), "r1")
+    wt = env / ".graphtory/worktrees/r1"
+    (wt / "a.txt").write_text("branch")
+    git("commit", "-qam", "b", cwd=wt)
+    (env / "a.txt").write_text("main")
+    git("commit", "-qam", "m", cwd=env)
+    res = run(A.run_node, req(env, "merge", "merge"))
+    assert res["status"] == "fail"
+    assert not (env / ".git/MERGE_HEAD").exists()
+    assert git("status", "--porcelain", cwd=env).strip() == ""
+
+
+def test_commit_status_and_add_failures(env, monkeypatch):
+    monkeypatch.setattr(A, "load_adapter", lambda name: Writer())
+    real = A._git
+    for bad, msg in (("status", "git status failed"), ("add", "boom")):
+        def flaky(*args, cwd=None, bad=bad):
+            if args[0] == bad:
+                return subprocess.CompletedProcess(args, 1, "", "boom" if bad == "add" else "")
+            return real(*args, cwd=cwd)
+        monkeypatch.setattr(A, "_git", flaky)
+        res = run(A.run_node, req(env, run_id=f"r-{bad}"))
+        assert res["status"] == "fail" and msg in res["output"]
+        monkeypatch.setattr(A, "_git", real)

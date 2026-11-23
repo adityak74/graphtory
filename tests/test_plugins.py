@@ -66,3 +66,26 @@ def test_to_result():
         to_result(False, _msgs(error="billing_error"))
     with pytest.raises(CapExceeded, match="http 429"):
         to_result(False, _msgs(is_error=True, api_error_status=429))
+
+
+def test_claude_options(monkeypatch):
+    import asyncio
+
+    import claude_agent_sdk
+
+    import graphtory.adapters.claude as C
+    from graphtory.plan import Node
+
+    seen = {}
+
+    async def fake_query(prompt, options):
+        seen["opts"], seen["prompt"] = options, prompt
+        for m in _msgs():
+            yield m
+
+    monkeypatch.setattr(claude_agent_sdk, "query", fake_query)
+    asyncio.run(C.ClaudeAdapter().run(Node(id="b", kind="build"), "go", "/wd", "http://m/mcp"))
+    o = seen["opts"]
+    assert o.permission_mode == "acceptEdits" and o.setting_sources == []
+    assert o.allowed_tools == ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "mcp__graphtory"]
+    assert o.env == {"GRAPHTORY_DB": "", "GRAPHTORY_HOME": ""} and o.cwd == "/wd"

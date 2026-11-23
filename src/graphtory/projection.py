@@ -81,6 +81,17 @@ class Projection:
         rows = self._db.execute("SELECT node_id, state FROM nodes WHERE run_id=?", (run_id,))
         return dict(rows.fetchall())
 
+    def outputs(self, run_id) -> dict[str, str]:
+        """node_id -> latest node_finished output text."""
+        rows = self._db.execute("SELECT node_id, data FROM events WHERE run_id=? AND type='node_finished' "
+                                "ORDER BY seq", (run_id,))
+        out = {}
+        for nid, data in rows:
+            o = json.loads(data).get("output")
+            if o is not None:
+                out[nid] = o if isinstance(o, str) else json.dumps(o)
+        return out
+
     def _rows(self, sql, run_id, cols):
         return [dict(zip(cols, r)) for r in self._db.execute(sql, (run_id,))]
 
