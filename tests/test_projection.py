@@ -74,3 +74,33 @@ def test_cache_roundtrip(tmp_path):
     p.cache_put("k", "v1")
     p.cache_put("k", "v2")
     assert p.cache_get("k") == "v2"
+
+
+def test_first_event_seqless(tmp_path):
+    p = Projection(str(tmp_path / "a.db"))
+    p.apply(ev(None, "fact", text="a"))
+    assert p._db.execute("select seq from events").fetchone()[0] == -1
+
+
+def test_rebuild_replaces_populated_tables(tmp_path):
+    events = [
+        ev(1, "node_started", "n1"),
+        ev(None, "fact", text="f1", source_node="n1"),
+        ev(None, "finding", "n1", severity="high", text="bug"),
+        ev(2, "handoff", "n1", data={"k": 1}),
+        ev(3, "node_finished", "n1", status="pass", output="o"),
+    ]
+    a = Projection(str(tmp_path / "a.db"))
+    for e in events:
+        a.apply(e)
+    b = Projection(str(tmp_path / "b.db"))
+    for e in [ev(1, "node_started", "stale"), ev(2, "fact", text="old"),
+              ev(3, "finding", "stale", severity="low", text="old"), ev(4, "handoff", "stale", x=1)]:
+        b.apply(e)
+    b.rebuild(events)
+    assert b.node_states("r1") == a.node_states("r1") == {"n1": "pass"}
+    assert b.facts("r1") == a.facts("r1") and len(b.facts("r1")) == 1
+    assert b.findings("r1") == a.findings("r1") and len(b.findings("r1")) == 1
+    q = "select node_id, data from handoffs order by rowid"
+    assert b._db.execute(q).fetchall() == a._db.execute(q).fetchall()
+    assert len(b._db.execute(q).fetchall()) == 1

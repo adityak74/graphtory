@@ -34,8 +34,8 @@ class Projection:
         self._db.execute("BEGIN IMMEDIATE")
         try:
             if seq is None:
-                (m,) = self._db.execute("SELECT MIN(MIN(seq),0) FROM events WHERE run_id=?", (run_id,)).fetchone()
-                seq = m - 1
+                (m,) = self._db.execute("SELECT COALESCE(MIN(seq),0) FROM events WHERE run_id=?", (run_id,)).fetchone()
+                seq = min(m, 0) - 1
             cur = self._db.execute(
                 "INSERT OR IGNORE INTO events VALUES(?,?,?,?,?)",
                 (run_id, seq, typ, node_id, json.dumps(data)),
