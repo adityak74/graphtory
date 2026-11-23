@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 
@@ -25,6 +26,11 @@ def graphtory_home() -> str:
 
 def db_path() -> str:
     return os.environ.get("GRAPHTORY_DB") or os.path.join(graphtory_home(), "shared.db")
+
+
+def _check_run_id(run_id: str) -> None:
+    if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", run_id):
+        raise ApplicationError("invalid run_id", type="InvalidRunId", non_retryable=True)
 
 
 def _git(*args, cwd=None) -> subprocess.CompletedProcess:
@@ -51,13 +57,17 @@ def _ensure_worktree(repo: str, run_id: str) -> str:
     return path
 
 
-def _commit(wt: str, node_id: str) -> None:
+def _commit(wt: str, node_id: str) -> str | None:
+    """Return None on success/no-op, else the error text."""
     if not _git("status", "--porcelain", cwd=wt).stdout.strip():
-        return
-    _git("add", "-A", cwd=wt)
-    r = _git("commit", "-m", f"graphtory: {node_id}", cwd=wt)
-    if r.returncode:
-        log.warning("commit failed for %s: %s", node_id, r.stderr)
+        return None
+    for args in (["add", "-A"],
+                 ["-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", f"graphtory: {node_id}"]):
+        r = _git(*args, cwd=wt)
+        if r.returncode:
+            log.warning("git %s failed for %s: %s", args[-1], node_id, r.stderr)
+            return (r.stderr + r.stdout)[-4000:] or "git failed"
+    return None
 
 
 def _merge(repo: str, run_id: str) -> dict:
@@ -69,12 +79,14 @@ def _merge(repo: str, run_id: str) -> dict:
 
 @activity.defn(name="ensure_worktree")
 async def ensure_worktree(repo: str, run_id: str) -> str:
-    return await asyncio.to_thread(_ensure_worktree, repo, run_id)
+    _check_run_id(run_id)
+    return await asyncio.to_thread(_ensure_worktree, os.path.abspath(repo), run_id)
 
 
 @activity.defn(name="run_node")
 async def run_node(req: dict) -> dict:
-    run_id, repo, nd = req["run_id"], req["repo"], req["node"]
+    run_id, repo, nd = req["run_id"], os.path.abspath(req["repo"]), req["node"]
+    _check_run_id(run_id)
     if nd["kind"] == "merge":
         return await asyncio.to_thread(_merge, repo, run_id)
     node = Node(**nd)
@@ -89,7 +101,9 @@ async def run_node(req: dict) -> dict:
             res = await load_adapter(node.agent).run(node, node.prompt, wt, req["mcp_url"])
         except CapExceeded as e:
             raise ApplicationError(str(e) or "cap exceeded", type="CapExceeded", non_retryable=True) from e
-        await asyncio.to_thread(_commit, wt, node.id)
+        err = await asyncio.to_thread(_commit, wt, node.id)
+        if err:
+            return {"status": "fail", "output": err}
         out = {"status": res.status, "output": res.output}
         p.cache_put(key, json.dumps(out))
         return out
@@ -99,8 +113,9 @@ async def run_node(req: dict) -> dict:
 
 @activity.defn(name="run_verify")
 async def run_verify(req: dict) -> dict:
+    _check_run_id(req["run_id"])
     signals = [Signal(**s) for s in req["node"].get("signals", [])]
-    wt = await ensure_worktree(req["repo"], req["run_id"])
+    wt = await ensure_worktree(os.path.abspath(req["repo"]), req["run_id"])
     results = await asyncio.to_thread(run_signals, signals, wt)
     ok = bool(results) and all(r.passed for r in results)
     return {"status": "pass" if ok else "fail", "results": [dataclasses.asdict(r) for r in results]}

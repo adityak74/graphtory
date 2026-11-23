@@ -118,3 +118,32 @@ def test_record_event_and_notify(env):
     finally:
         p.close()
     run(A.notify, {"x": 1})
+
+
+@pytest.mark.parametrize("bad", ["../x", "a/b", "-x", ""])
+def test_invalid_run_id(env, bad, tmp_path):
+    for fn, a in ((A.ensure_worktree, (str(env), bad)), (A.run_node, (req(env, run_id=bad),)),
+                  (A.run_verify, (req(env, "v", "verify", run_id=bad),))):
+        with pytest.raises(ApplicationError) as e:
+            run(fn, *a)
+        assert e.value.non_retryable and e.value.type == "InvalidRunId"
+    assert not (env / ".graphtory").exists() and not (tmp_path / "x").exists()
+
+
+def test_commit_failure_fails_uncached(env, monkeypatch):
+    monkeypatch.setattr(A, "load_adapter", lambda name: Writer())
+    real = A._git
+
+    def flaky(*args, cwd=None):
+        if "commit" in args:
+            return subprocess.CompletedProcess(args, 1, "", "boom")
+        return real(*args, cwd=cwd)
+
+    monkeypatch.setattr(A, "_git", flaky)
+    res = run(A.run_node, req(env))
+    assert res == {"status": "fail", "output": "boom"}
+    p = Projection(os.environ["GRAPHTORY_DB"])
+    try:
+        assert p.cache_get(A.hashlib.sha256(b"r1|build|1|p").hexdigest()) is None
+    finally:
+        p.close()
