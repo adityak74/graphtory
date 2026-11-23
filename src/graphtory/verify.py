@@ -17,13 +17,16 @@ class SignalResult:
 def _run(s: Signal, workdir: str) -> tuple[bool, str, bool]:
     env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", "")}
     p = subprocess.Popen(
-        s.command, shell=True, cwd=workdir, env=env, text=True,
+        s.command, shell=True, cwd=workdir, env=env, text=True, errors="replace",
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
     )
     try:
         out, _ = p.communicate(timeout=s.timeout_s)
     except subprocess.TimeoutExpired:
-        os.killpg(p.pid, sigmod.SIGKILL)
+        try:
+            os.killpg(p.pid, sigmod.SIGKILL)
+        except ProcessLookupError:
+            pass
         out, _ = p.communicate()
         return False, (out or "")[-4000:] + f"\ntimeout after {s.timeout_s}s", True
     return p.returncode == 0, out[-4000:], False
