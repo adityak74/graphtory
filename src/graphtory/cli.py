@@ -1,0 +1,133 @@
+import argparse
+import asyncio
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import uuid
+from importlib import metadata
+
+from temporalio.client import Client
+from temporalio.worker import Worker, WorkerDeploymentConfig, WorkerDeploymentVersion
+from temporalio.common import VersioningBehavior
+
+from graphtory.mcp_server import build_server
+from graphtory.plan import Plan
+from graphtory.runner.activities import ACTIVITIES, db_path, graphtory_home
+from graphtory.runner.workflow import TASK_QUEUE, TaskWorkflow
+from graphtory.templates.bugfix import bugfix_plan
+from graphtory.validate import validate
+
+
+def _user() -> str:
+    r = subprocess.run(["git", "config", "user.name"], capture_output=True, text=True)
+    return r.stdout.strip() or "unknown"
+
+
+def _build_id() -> str:
+    try:
+        return metadata.version("graphtory")
+    except metadata.PackageNotFoundError:
+        return "dev"
+
+
+def build_worker(client: Client, versioned: bool = True) -> Worker:
+    kw = {}
+    if versioned:
+        kw["deployment_config"] = WorkerDeploymentConfig(
+            version=WorkerDeploymentVersion("graphtory", _build_id()), use_worker_versioning=True,
+            default_versioning_behavior=VersioningBehavior.PINNED)
+    return Worker(client, task_queue=TASK_QUEUE, workflows=[TaskWorkflow], activities=ACTIVITIES, **kw)
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser("graphtory")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("worker")
+    sub.add_parser("mcp")
+    sub.add_parser("kill")
+    r = sub.add_parser("run")
+    r.add_argument("--repo", required=True)
+    r.add_argument("--title", required=True)
+    r.add_argument("--test-cmd", required=True)
+    r.add_argument("--agent", default="claude", choices=["claude", "fake"])
+    r.add_argument("--solo", action="store_true")
+    for name in ("show", "resume"):
+        sub.add_parser(name).add_argument("run_id")
+    a = sub.add_parser("approve")
+    j = sub.add_parser("reject")
+    for x in (a, j):
+        x.add_argument("run_id")
+        x.add_argument("node")
+        x.add_argument("--user", default=None)
+    j.add_argument("--reason", required=True)
+    return p
+
+
+async def _amain(args, client: Client | None) -> int:
+    client = client or await Client.connect(os.environ.get("TEMPORAL_ADDRESS", "localhost:7233"))
+    cmd = args.cmd
+    if cmd == "worker":
+        await build_worker(client).run()
+    elif cmd == "run":
+        plan = args.plan
+        wid = f"graphtory-{plan.task_id}"
+        await client.start_workflow(
+            TaskWorkflow.run, args=[plan.model_dump_json(), _user(), args.solo, os.path.abspath(args.repo),
+                                    "http://127.0.0.1:7801/mcp"], id=wid, task_queue=TASK_QUEUE)
+        print(wid)
+    elif cmd == "show":
+        h = client.get_workflow_handle(args.run_id)
+        print(json.dumps(await h.query(TaskWorkflow.state)))
+        with sqlite3.connect(db_path()) as db:
+            row = db.execute("SELECT data FROM events WHERE run_id=? AND type='run_started'", (args.run_id,)).fetchone()
+        if row:
+            plan = Plan.model_validate_json(json.loads(row[0])["plan"])
+            print(plan.model_dump_json(indent=2))
+            for n in plan.nodes:
+                for s in n.signals:
+                    print(f"PASS signal {n.id}/{s.id}: {s.description} ({s.command})")
+    elif cmd in ("approve", "reject"):
+        h = client.get_workflow_handle(args.run_id)
+        user = args.user or _user()
+        if cmd == "approve":
+            await h.signal("approve", args=[args.node, user])
+        else:
+            await h.signal("reject", args=[args.node, user, args.reason])
+    elif cmd == "resume":
+        await client.get_workflow_handle(args.run_id).signal("resume")
+    elif cmd == "kill":
+        async for wf in client.list_workflows('WorkflowType = "TaskWorkflow" AND ExecutionStatus = "Running"'):
+            await client.get_workflow_handle(wf.id).signal("kill")
+        creds = os.path.join(graphtory_home(), "deploy-creds")
+        if os.path.isdir(creds) and not os.path.islink(creds):
+            shutil.rmtree(creds)
+        elif os.path.lexists(creds):
+            os.remove(creds)
+    return 0
+
+
+def _mcp() -> int:
+    home = graphtory_home()
+    srv = build_server(db_path(), os.path.join(home, "notes"))
+    srv.run(transport="streamable-http", host="127.0.0.1", port=7801)  # ponytail: fixed port
+    return 0
+
+
+def main(argv: list[str] | None = None, client: Client | None = None) -> int:
+    args = _parser().parse_args(argv)
+    if args.cmd == "mcp":
+        return _mcp()
+    if args.cmd == "run":  # validate before touching Temporal
+        plan = args.plan = bugfix_plan(uuid.uuid4().hex[:8], args.title, args.test_cmd, args.agent)
+        errs = validate(plan)
+        if errs:
+            print("\n".join(errs), file=sys.stderr)
+            return 2
+    return asyncio.run(_amain(args, client))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
