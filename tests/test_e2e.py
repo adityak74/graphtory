@@ -28,6 +28,7 @@ def _env(monkeypatch, tmp_path):
     monkeypatch.setenv("GRAPHTORY_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("GRAPHTORY_DB", str(tmp_path / "shared.db"))
     FakeAdapter.reset()
+    monkeypatch.setattr(cli, "_user", lambda: "alice")
 
 
 def test_e2e_bugfix_run(tmp_path, monkeypatch, capsys):
@@ -79,17 +80,54 @@ def test_invalid_plan_exits_2(tmp_path, monkeypatch):
     assert main(["run", "--repo", str(tmp_path), "--title", "x", "--test-cmd", "pytest"], client=Boom()) == 2
 
 
-def test_kill_removes_creds(tmp_path, monkeypatch):
+class _Handle:
+    def __init__(self, log, wid, fail):
+        self.log, self.wid, self.fail = log, wid, fail
+
+    async def signal(self, name):
+        if self.fail:
+            raise RuntimeError("gone")
+        self.log.append((self.wid, name))
+
+
+class _Client:
+    def __init__(self, ids=(), list_fails=False, fail_first=False):
+        self.ids, self.list_fails, self.fail_first, self.log = ids, list_fails, fail_first, []
+
+    async def list_workflows(self, q):
+        assert "Running" in q
+        if self.list_fails:
+            raise RuntimeError("temporal down")
+        for i in self.ids:
+            yield type("W", (), {"id": i})
+
+    def get_workflow_handle(self, wid):
+        return _Handle(self.log, wid, self.fail_first and wid == self.ids[0])
+
+
+def _creds(tmp_path, monkeypatch):
     _env(monkeypatch, tmp_path)
     creds = tmp_path / "home" / "deploy-creds"
     creds.parent.mkdir()
     creds.write_text("secret")
+    return creds
 
-    class Client:
-        async def list_workflows(self, q):
-            assert "Running" in q
-            return
-            yield
 
-    assert main(["kill"], client=Client()) == 0
+def test_kill_clean(tmp_path, monkeypatch):
+    creds = _creds(tmp_path, monkeypatch)
+    c = _Client(["a", "b"])
+    assert main(["kill"], client=c) == 0
+    assert c.log == [("a", "kill"), ("b", "kill")] and not creds.exists()
+
+
+def test_kill_listing_fails(tmp_path, monkeypatch):
+    creds = _creds(tmp_path, monkeypatch)
+    assert main(["kill"], client=_Client(list_fails=True)) == 1
     assert not creds.exists()
+
+
+def test_kill_signal_fails_continues(tmp_path, monkeypatch):
+    creds = _creds(tmp_path, monkeypatch)
+    c = _Client(["a", "b"], fail_first=True)
+    assert main(["kill"], client=c) == 1
+    assert c.log == [("b", "kill")] and not creds.exists()

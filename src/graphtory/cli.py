@@ -99,13 +99,24 @@ async def _amain(args, client: Client | None) -> int:
     elif cmd == "resume":
         await client.get_workflow_handle(args.run_id).signal("resume")
     elif cmd == "kill":
-        async for wf in client.list_workflows('WorkflowType = "TaskWorkflow" AND ExecutionStatus = "Running"'):
-            await client.get_workflow_handle(wf.id).signal("kill")
-        creds = os.path.join(graphtory_home(), "deploy-creds")
-        if os.path.isdir(creds) and not os.path.islink(creds):
-            shutil.rmtree(creds)
-        elif os.path.lexists(creds):
-            os.remove(creds)
+        rc = 0
+        try:  # signal first; credential deletion in finally must not depend on Temporal
+            async for wf in client.list_workflows('WorkflowType = "TaskWorkflow" AND ExecutionStatus = "Running"'):
+                try:
+                    await client.get_workflow_handle(wf.id).signal("kill")
+                except Exception as e:
+                    rc = 1
+                    print(f"kill signal failed for {wf.id}: {e}", file=sys.stderr)
+        except Exception as e:
+            rc = 1
+            print(f"listing workflows failed: {e}", file=sys.stderr)
+        finally:
+            creds = os.path.join(graphtory_home(), "deploy-creds")
+            if os.path.isdir(creds) and not os.path.islink(creds):
+                shutil.rmtree(creds)
+            elif os.path.lexists(creds):
+                os.remove(creds)
+        return rc
     return 0
 
 
