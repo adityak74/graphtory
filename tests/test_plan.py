@@ -18,3 +18,9 @@ def test_out_edges():
     p = Plan(task_id="t", title="x", nodes=[Node(id="a", kind="build"), Node(id="b", kind="review")],
              edges=[Edge(src="a", dst="b")])
     assert [e.dst for e in p.out_edges("a")] == ["b"]
+
+
+def test_node_unknown_raises_keyerror():
+    p = Plan(task_id="t", title="x", nodes=[], edges=[])
+    with pytest.raises(KeyError):
+        p.node("zzz")

@@ -42,7 +42,10 @@ class Plan(BaseModel):
     edges: list[Edge]
 
     def node(self, id: str) -> Node:
-        return next(n for n in self.nodes if n.id == id)
+        for n in self.nodes:
+            if n.id == id:
+                return n
+        raise KeyError(id)
 
     def out_edges(self, id: str) -> list[Edge]:
         return [e for e in self.edges if e.src == id]
