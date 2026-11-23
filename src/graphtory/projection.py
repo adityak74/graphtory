@@ -22,6 +22,9 @@ class Projection:
         self._db.execute("PRAGMA busy_timeout=5000")
         self._db.executescript(SCHEMA)
 
+    def close(self) -> None:
+        self._db.close()
+
     def _set_state(self, run_id, node_id, state):
         self._db.execute(
             "INSERT INTO nodes VALUES(?,?,?) ON CONFLICT(run_id,node_id) DO UPDATE SET state=excluded.state",
