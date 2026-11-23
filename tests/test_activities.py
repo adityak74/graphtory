@@ -1,0 +1,120 @@
+import asyncio
+import json
+import os
+import subprocess
+
+import pytest
+from temporalio.exceptions import ApplicationError
+from temporalio.testing import ActivityEnvironment
+
+import graphtory.runner.activities as A
+from graphtory.plugins import AgentResult, FakeAdapter
+from graphtory.projection import Projection
+
+
+def git(*a, cwd):
+    return subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("GRAPHTORY_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("GRAPHTORY_DB", str(tmp_path / "home" / "t.db"))
+    monkeypatch.delenv("GRAPHTORY_FAKE_SCRIPT", raising=False)
+    FakeAdapter.reset()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git("init", "-q", cwd=repo)
+    git("config", "user.name", "t", cwd=repo)
+    git("config", "user.email", "t@t", cwd=repo)
+    (repo / "a.txt").write_text("a")
+    git("add", "-A", cwd=repo)
+    git("commit", "-qm", "init", cwd=repo)
+    return repo
+
+
+def req(repo, node_id="build", kind="build", visit=1, run_id="r1", **kw):
+    return {"run_id": run_id, "node": {"id": node_id, "kind": kind, "prompt": "p", "agent": "fake", **kw},
+            "repo": str(repo), "mcp_url": "http://mcp", "visit": visit}
+
+
+def run(fn, *a):
+    return asyncio.run(ActivityEnvironment().run(fn, *a))
+
+
+def test_cache_hit_and_loop_rerun(env):
+    r = req(env)
+    a = run(A.run_node, r)
+    b = run(A.run_node, r)
+    assert a == b == {"status": "pass", "output": "fake:build"}
+    assert FakeAdapter.calls["build"] == 1
+    run(A.run_node, req(env, visit=2))
+    assert FakeAdapter.calls["build"] == 2
+
+
+def test_ensure_worktree_idempotent_and_excluded(env):
+    p = run(A.ensure_worktree, str(env), "r1")
+    assert os.path.isdir(p)
+    assert run(A.ensure_worktree, str(env), "r1") == p
+    assert ".graphtory/" in (env / ".git/info/exclude").read_text()
+
+
+def test_cap_exceeded(env, monkeypatch):
+    monkeypatch.setenv("GRAPHTORY_FAKE_SCRIPT", json.dumps({"build": ["cap"]}))
+    with pytest.raises(ApplicationError) as e:
+        run(A.run_node, req(env))
+    assert e.value.non_retryable and e.value.type == "CapExceeded"
+    # not cached: second call hits the adapter again
+    run(A.run_node, req(env))
+    assert FakeAdapter.calls["build"] == 2
+
+
+class Writer:
+    capabilities = {"build"}
+    seen = []
+
+    async def run(self, node, prompt, workdir, mcp_url):
+        Writer.seen.append((workdir, mcp_url))
+        open(os.path.join(workdir, "new.txt"), "w").write("x")
+        return AgentResult("pass", "wrote")
+
+
+def test_commit_merge_and_sandbox(env, monkeypatch):
+    monkeypatch.setattr(A, "load_adapter", lambda name: Writer())
+    run(A.run_node, req(env))
+    wt = str(env / ".graphtory/worktrees/r1")
+    assert Writer.seen == [(wt, "http://mcp")]
+    assert os.environ["GRAPHTORY_DB"] not in str(Writer.seen)
+    assert "graphtory: build" in git("log", "--format=%s", cwd=wt)
+    assert "new.txt" in git("show", "--stat", "HEAD", cwd=wt)
+    assert ".graphtory" not in git("show", "--stat", "HEAD", cwd=wt)
+    res = run(A.run_node, req(env, "merge", "merge"))
+    assert res["status"] == "pass"
+    assert (env / "new.txt").exists()
+
+
+def test_merge_fail(env):
+    res = run(A.run_node, req(env, "merge", "merge", run_id="nope"))
+    assert res["status"] == "fail"
+
+
+def test_verify(env):
+    sig = lambda c: {"id": "s", "description": "d", "command": c, "timeout_s": 10}  # noqa: E731
+    ok = run(A.run_verify, {**req(env, "v", "verify", signals=[sig("true")])})
+    assert ok["status"] == "pass" and ok["results"][0]["passed"]
+    bad = run(A.run_verify, {**req(env, "v", "verify", signals=[sig("false")])})
+    assert bad["status"] == "fail"
+    none = run(A.run_verify, req(env, "v", "verify"))
+    assert none["status"] == "fail"
+
+
+def test_record_event_and_notify(env):
+    ev = {"run_id": "r1", "type": "node_started", "node_id": "n1", "data": {}}
+    run(A.record_event, ev)
+    run(A.record_event, ev)
+    p = Projection(os.environ["GRAPHTORY_DB"])
+    try:
+        assert "n1" in p.node_states("r1")
+    finally:
+        p.close()
+    run(A.notify, {"x": 1})
