@@ -1,0 +1,56 @@
+from collections import Counter
+
+from graphtory.plan import GATE_KINDS, Plan
+
+
+def validate(plan: Plan) -> list[str]:
+    errs: list[str] = []
+    ids = [n.id for n in plan.nodes]
+    kinds = {n.id: n.kind for n in plan.nodes}
+    if any(c > 1 for c in Counter(ids).values()):
+        errs.append("duplicate node ids")
+    if any(e.src not in kinds or e.dst not in kinds for e in plan.edges):
+        errs.append("edge references unknown node")
+    if not {"review", "verify"} <= set(kinds.values()):
+        errs.append("need at least one review and one verify node")
+    if any(n.kind == "verify" and not (n.judge and n.locked and n.signals) for n in plan.nodes):
+        errs.append("verify nodes must be judge, locked, and have signals")
+    targets = {e.dst for e in plan.edges}
+    if len([i for i in set(ids) if i not in targets]) != 1:
+        errs.append("need exactly one entry node")
+    if not plan.nodes:
+        return errs
+    entry = ids[0]
+
+    # rule 4: BFS from entry, stopping at gates; every first-hit gate must be plan_gate
+    first, seen, queue = set(), {entry}, [entry]
+    while queue:
+        cur = queue.pop(0)
+        if kinds.get(cur) in GATE_KINDS:
+            first.add(kinds[cur])
+            continue
+        for e in plan.out_edges(cur):
+            if e.dst not in seen:
+                seen.add(e.dst)
+                queue.append(e.dst)
+    if "plan_gate" not in kinds.values() or first != {"plan_gate"}:
+        errs.append("plan_gate must exist and be the first gate reachable from entry")
+
+    # rule 6: back edges (target on DFS stack) need max_loops
+    state: dict[str, int] = {}  # 1 = on stack, 2 = done
+    bad = False
+
+    def dfs(n: str) -> None:
+        nonlocal bad
+        state[n] = 1
+        for e in plan.out_edges(n):
+            if state.get(e.dst) == 1 and e.max_loops is None:
+                bad = True
+            elif e.dst not in state:
+                dfs(e.dst)
+        state[n] = 2
+
+    dfs(entry)
+    if bad:
+        errs.append("back edge without max_loops")
+    return errs

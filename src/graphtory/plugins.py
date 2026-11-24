@@ -1,0 +1,60 @@
+import json
+import os
+import re
+from dataclasses import dataclass
+from importlib.metadata import entry_points
+from typing import Literal, Protocol
+
+from graphtory.plan import Node
+
+
+@dataclass
+class AgentResult:
+    status: Literal["pass", "fail", "approved", "rejected"]
+    output: str
+
+
+class CapExceeded(Exception):
+    """Budget or SDK credit cap hit."""
+
+
+class AgentAdapter(Protocol):
+    capabilities: set[str]
+
+    async def run(self, node: Node, prompt: str, workdir: str, mcp_url: str) -> AgentResult: ...
+
+
+_VERDICT = re.compile(r"VERDICT:\s*(PASS|FAIL)", re.I)
+
+
+def parse_verdict(text: str) -> Literal["pass", "fail"]:
+    """Last VERDICT line wins; missing verdict fails closed."""
+    found = _VERDICT.findall(text)
+    return "pass" if found and found[-1].upper() == "PASS" else "fail"
+
+
+class FakeAdapter:
+    """Deterministic test double scripted via env GRAPHTORY_FAKE_SCRIPT."""
+
+    capabilities = {"build", "review"}
+    calls: dict[str, int] = {}
+
+    @classmethod
+    def reset(cls) -> None:
+        cls.calls.clear()
+
+    async def run(self, node, prompt, workdir, mcp_url) -> AgentResult:
+        i = self.calls.get(node.id, 0)
+        self.calls[node.id] = i + 1
+        script = json.loads(os.environ.get("GRAPHTORY_FAKE_SCRIPT") or "{}").get(node.id, [])
+        status = script[i] if i < len(script) else "pass"
+        if status == "cap":
+            raise CapExceeded(node.id)
+        return AgentResult(status, f"fake:{node.id}")
+
+
+def load_adapter(name: str) -> AgentAdapter:
+    eps = {e.name: e for e in entry_points(group="graphtory.agents")}
+    if name not in eps:
+        raise KeyError(f"unknown adapter {name!r}; available: {sorted(eps)}")
+    return eps[name].load()()
