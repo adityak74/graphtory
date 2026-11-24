@@ -85,6 +85,10 @@ Plans are code, so they diff, review and test like code. The bug-fix template is
 
 ## Contributing
 
-Issues and PRs are welcome. Run `uv run pytest -q` before you push; every behaviour in the workflow has a test, and new ones should too. There is no license file yet, so add one before reusing the code.
+Issues and PRs are welcome. Run `uv run pytest -q` before you push; every behaviour in the workflow has a test, and new ones should too.
 
 The architecture diagram was drawn from the [Graphtory whiteboard](https://claude.ai/artifact/SSWyLKELi2GtZ21A1uQwtH); a vector copy is at [docs/assets/architecture.svg](docs/assets/architecture.svg).
+
+## License
+
+[MIT](LICENSE)

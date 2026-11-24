@@ -2,6 +2,8 @@
 name = "graphtory"
 version = "0.1.0"
 requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = ["pydantic>=2.7", "temporalio>=1.7", "mcp>=1.2", "claude-agent-sdk"]
 
 [dependency-groups]
