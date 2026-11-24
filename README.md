@@ -10,6 +10,10 @@ Write the plan as code. Run it on [Temporal](https://temporal.io). Every agent s
 
 </div>
 
+<p align="center"><img src="docs/assets/demo.gif" alt="A Graphtory bug-fix run: start, show, three gates approved, PASS" width="820"></p>
+
+<p align="center"><sub>A real run of the bug-fix graph: three gates approved by two people, verify passes. It uses the scripted <code>fake</code> agent, so no model is called. Regenerate with <code>uv run --with pillow python docs/demo/record.py</code>.</sub></p>
+
 ![Graphtory architecture](docs/assets/architecture.png)
 
 ## Why
