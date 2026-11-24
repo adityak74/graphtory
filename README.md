@@ -1,25 +1,78 @@
+<div align="center">
+
 # Graphtory
 
-Agent task graphs: prep, work, verify, loop.
+**Agent task graphs you can trust: prep, work, verify, loop.**
+
+Write the plan as code. Run it on [Temporal](https://temporal.io). Every agent step is cached, every gate is a human, and nothing passes until its signals say so.
+
+[Spec](SPEC.md) · [Architecture](#architecture) · [Quickstart](#quickstart) · [Known limits](#known-limits)
+
+</div>
 
 ![Graphtory architecture](docs/assets/architecture.png)
 
-Drawn from the Graphtory whiteboard. Vector copy: [docs/assets/architecture.svg](docs/assets/architecture.svg).
+## Why
 
-## Running
+Coding agents are good at writing code and bad at knowing when they are done. Graphtory puts the agent inside a graph that decides that for it:
 
-```bash
-temporal server start-dev                     # Temporal dev server on localhost:7233
-graphtory worker                              # runs workflows + activities
-graphtory mcp                                 # MCP server on 127.0.0.1:7801
-graphtory run --repo PATH --title "fix X" --test-cmd "pytest -q" [--agent claude] [--solo]
-graphtory show RUN_ID                         # state, plan, PASS signals
-graphtory approve RUN_ID plan_gate --user bob # also: reject --reason, resume
-graphtory kill                                # stop all runs, revoke deploy-creds
+- **A plan is a contract.** A planner writes the graph in a small Python DSL. It compiles to a JSON plan with per-task PASS signals, is validated, and is approved by a human before anything runs.
+- **Verification is not the agent's opinion.** A verify node runs real code (tests, lint, types) in the run's worktree, reruns to catch flaky tests, and only a clean pass counts.
+- **Loops are capped, not infinite.** Hit a loop cap or a model credit cap and the run pauses and notifies. `resume` continues it.
+- **Durable by default.** Temporal events are the source of truth. LLM steps are cached by run, node and visit, so a worker restart never pays for the same step twice.
+- **Any agent, per node.** Agents are plugins behind one small contract. Claude ships today; others are an entry point away.
+- **You can stop it.** `graphtory kill` signals every run and revokes deploy credentials first, even if Temporal is down.
+
+## How it works
+
+```
+Task → Proposal → Context → Plan (as code) → Validate → ✋ Approve plan
+   → Build → Review → Adversarial review → PR → Team review ─┐
+   ▲                                                   changes? ┘ (capped)
+   → ✋ Approve merge → Merge → ✋ Approve deploy → Deploy → Monitor → Verify → PASS
 ```
 
-- The worker and the MCP server must share the same `GRAPHTORY_HOME` / `GRAPHTORY_DB` (default `~/.graphtory`, `shared.db`), or agents will see an empty projection.
-- The worker is versioned (deployment `graphtory`, build id = package version). On a fresh namespace the deployment version must be set as current before workflows run, e.g. `temporal worker deployment set-current-version --deployment-name graphtory --build-id <version>`. Not verified: the `temporal` CLI was not available when this was written, so check the command against `temporal worker deployment --help`.
+| Piece | What it does |
+|---|---|
+| `plan` / `dsl` / `validate` | The JSON plan contract, the Python DSL that compiles to it, and the validator (schema, locked judge nodes, signals set) |
+| `templates.bugfix` | The first milestone: a ready-made bug-fix graph |
+| `runner.workflow` | The Temporal workflow: gates, loop caps, pause and resume, runtime `add_node`, kill |
+| `runner.activities` | All I/O: agent calls with an idempotent cache, a git worktree sandbox per run, verification |
+| `projection` | A rebuildable SQLite projection of workflow events (the UI reads this) |
+| `mcp_server` | Shared run state and per-agent notes, over MCP |
+| `adapters` | Agent plugins (`claude`, plus a scripted `fake` for tests) |
+| `cli` | `graphtory worker / mcp / run / show / approve / reject / resume / kill` |
+
+## Quickstart
+
+Requires Python 3.12+, [uv](https://docs.astral.sh/uv/) and the [Temporal CLI](https://docs.temporal.io/cli).
+
+```bash
+git clone https://github.com/adityak74/graphtory && cd graphtory
+uv sync
+uv run pytest -q                              # the whole suite, no services needed
+
+temporal server start-dev                     # Temporal on localhost:7233
+uv run graphtory worker                       # workflows + activities
+uv run graphtory mcp                          # MCP server on 127.0.0.1:7801
+
+uv run graphtory run --repo PATH --title "fix the failing test" \
+    --test-cmd "pytest -q" --agent claude --solo
+uv run graphtory show RUN_ID                  # state, plan, PASS signals
+uv run graphtory approve RUN_ID plan_gate --user bob
+```
+
+- Use `--agent fake` to walk the whole graph without calling a model.
+- The worker and MCP server must share the same `GRAPHTORY_HOME` / `GRAPHTORY_DB` (default `~/.graphtory`, `shared.db`), or agents will see an empty projection.
+- The worker is versioned (deployment `graphtory`, build id = package version). On a fresh namespace, set that version as current before workflows run, for example `temporal worker deployment set-current-version --deployment-name graphtory --build-id <version>`. Not verified: check it against `temporal worker deployment --help`.
+
+## Writing a plan
+
+Plans are code, so they diff, review and test like code. The bug-fix template is the reference: it wires the nodes, the gates, the loop caps and the PASS signals, then the validator refuses to start anything malformed (`graphtory run` exits 2 before touching Temporal).
+
+## Status
+
+**v0.1, early.** The bug-fix flow runs end to end against real activities with the scripted agent, and the workflow, projection, activities and CLI are covered by 81 tests. Not yet proven: a long real-model run, and the versioned worker on a live dev server. Feature work and full apps are the next milestones, then the UI and dream mode. See [SPEC.md](SPEC.md) for the design and the open gaps.
 
 ## Known limits
 
@@ -30,4 +83,8 @@ graphtory kill                                # stop all runs, revoke deploy-cre
 - The local MCP server on 127.0.0.1:7801 is unauthenticated.
 - The projection is auxiliary; Temporal is authoritative.
 
-See [SPEC.md](SPEC.md).
+## Contributing
+
+Issues and PRs are welcome. Run `uv run pytest -q` before you push; every behaviour in the workflow has a test, and new ones should too. There is no license file yet, so add one before reusing the code.
+
+The architecture diagram was drawn from the [Graphtory whiteboard](https://claude.ai/artifact/SSWyLKELi2GtZ21A1uQwtH); a vector copy is at [docs/assets/architecture.svg](docs/assets/architecture.svg).
