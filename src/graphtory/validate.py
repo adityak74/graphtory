@@ -53,4 +53,23 @@ def validate(plan: Plan) -> list[str]:
     dfs(entry)
     if bad:
         errs.append("back edge without max_loops")
+    if errs:  # the path rules below assume a well-formed graph
+        return errs
+
+    # rule 7: a run that ends in "pass" must end at verify, so every other node needs an edge on its success path
+    for n in plan.nodes:
+        if n.kind != "verify" and not any(e.max_loops is None and e.when in ("always", "pass", "approved") for e in plan.out_edges(n.id)):
+            errs.append(f"{n.id}: no forward edge on success, so a pass would end the run without verify")
+
+    # rule 8: build and review cannot be routed around; with them removed, verify must be unreachable from entry
+    for kind in ("build", "review"):
+        skip = {n.id for n in plan.nodes if n.kind == kind}
+        seen, queue = {entry} - skip, [entry] if entry not in skip else []
+        while queue:
+            for e in plan.out_edges(queue.pop(0)):
+                if e.dst not in seen and e.dst not in skip:
+                    seen.add(e.dst)
+                    queue.append(e.dst)
+        if any(kinds[i] == "verify" for i in seen):
+            errs.append(f"a path reaches verify without passing a {kind} node")
     return errs
