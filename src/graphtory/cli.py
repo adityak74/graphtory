@@ -52,7 +52,8 @@ def _parser() -> argparse.ArgumentParser:
     ui = sub.add_parser("ui")
     ui.add_argument("--port", type=int, default=7802)
     sub.add_parser("approver-add").add_argument("name")
-    sub.add_parser("dream")
+    dr = sub.add_parser("dream")
+    dr.add_argument("--candidate", help="JSON file of template edits; read-only offline evaluation, ships nothing")
     pl = sub.add_parser("plan")
     pl.add_argument("--repo", required=True)
     pl.add_argument("--title", required=True)
@@ -108,20 +109,21 @@ async def _amain(args, client: Client | None) -> int:
         h = client.get_workflow_handle(args.run_id)
         user = args.user or _user()
         decision = "approved" if cmd == "approve" else "rejected"
-        proof = _proof(user, args.run_id, args.node, decision)
+        proof = _proof(user, args.run_id, args.node, decision, (await h.query("state"))["gate_n"].get(args.node, 0))
         if cmd == "approve":
             await h.signal("approve", args=[args.node, user, proof])
         else:
             await h.signal("reject", args=[args.node, user, args.reason, proof])
     elif cmd == "resume":
         user = _user()
-        await client.get_workflow_handle(args.run_id).signal("resume", args=[user, _proof(user, args.run_id, "-", "resume")])
+        h = client.get_workflow_handle(args.run_id)
+        await h.signal("resume", args=[user, _proof(user, args.run_id, "-", "resume", (await h.query("state"))["pause_n"])])
     return 0
 
 
-def _proof(user: str, run_id: str, node: str, decision: str) -> str:
+def _proof(user: str, run_id: str, node: str, decision: str, n: int = 0) -> str:
     token = os.environ.get("GRAPHTORY_TOKEN") or (approvers() or {}).get(user)
-    return approval_proof(token, run_id, node, decision) if token else ""
+    return approval_proof(token, run_id, node, decision, n) if token else ""
 
 
 async def _kill(client: Client | None) -> int:
@@ -213,6 +215,12 @@ def main(argv: list[str] | None = None, client: Client | None = None) -> int:
         from graphtory.projection import Projection
         p = Projection(db_path())
         try:
+            if args.candidate:
+                from graphtory.replay import Candidate, evaluate
+                runs = {r["run_id"]: p.events(r["run_id"]) for r in p.runs()}
+                v = evaluate(bugfix_plan("template", "template", "<test command>"), Candidate.load(args.candidate), runs)
+                print(f"verdict: {v['verdict']}\n" + "".join(f"- {x}\n" for x in v["reasons"]) + "(an estimate from recorded runs; nothing was changed)")
+                return 0
             print(report(p), end="")
         finally:
             p.close()

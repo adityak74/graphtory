@@ -48,7 +48,7 @@ def tighten(plan: Plan, test_cmd: str, agent: str) -> Plan:
             n.signals = [Signal(id="tests", description="test suite passes", command=test_cmd)]
     for e in plan.edges:
         if e.max_loops is not None:
-            e.max_loops = min(e.max_loops, MAX_LOOPS)
+            e.max_loops = max(1, min(e.max_loops, MAX_LOOPS))
     return plan
 
 

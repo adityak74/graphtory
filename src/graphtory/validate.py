@@ -11,6 +11,8 @@ def validate(plan: Plan) -> list[str]:
         errs.append("duplicate node ids")
     if any(e.src not in kinds or e.dst not in kinds for e in plan.edges):
         errs.append("edge references unknown node")
+    if any(e.max_loops is not None and not 1 <= e.max_loops <= 5 for e in plan.edges):
+        errs.append("max_loops must be between 1 and 5")
     if not {"review", "verify"} <= set(kinds.values()):
         errs.append("need at least one review and one verify node")
     if any(n.kind == "verify" and not (n.judge and n.locked and n.signals) for n in plan.nodes):
@@ -61,8 +63,8 @@ def validate(plan: Plan) -> list[str]:
         if n.kind != "verify" and not any(e.max_loops is None and e.when in ("always", "pass", "approved") for e in plan.out_edges(n.id)):
             errs.append(f"{n.id}: no forward edge on success, so a pass would end the run without verify")
 
-    # rule 8: build and review cannot be routed around; with them removed, verify must be unreachable from entry
-    for kind in ("build", "review"):
+    # rule 8: build, review and the human gates cannot be routed around; with one kind removed, verify must be unreachable from entry
+    for kind in ("build", "review", "team_review", "merge_gate"):
         skip = {n.id for n in plan.nodes if n.kind == kind}
         seen, queue = {entry} - skip, [entry] if entry not in skip else []
         while queue:
@@ -72,4 +74,15 @@ def validate(plan: Plan) -> list[str]:
                     queue.append(e.dst)
         if any(kinds[i] == "verify" for i in seen):
             errs.append(f"a path reaches verify without passing a {kind} node")
+
+    # rule 9: deploy needs its gate; with deploy_gate removed, no deploy node may be reachable from entry
+    skip = {n.id for n in plan.nodes if n.kind == "deploy_gate"}
+    seen, queue = {entry} - skip, [entry] if entry not in skip else []
+    while queue:
+        for e in plan.out_edges(queue.pop(0)):
+            if e.dst not in seen and e.dst not in skip:
+                seen.add(e.dst)
+                queue.append(e.dst)
+    if any(kinds[i] == "deploy" for i in seen):
+        errs.append("a path reaches deploy without passing a deploy_gate node")
     return errs
