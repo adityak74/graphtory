@@ -25,6 +25,8 @@ class TaskWorkflow:
         self.resumed = False
         self.killed = False
         self.loops: dict[str, int] = {}
+        self.gate_n: dict[str, int] = {}  # times each gate has opened: bound into its proof so an old proof is dead
+        self.pause_n = 0                   # times the run has paused: bound into the resume proof
         self.pending: list[tuple[str, str | None, dict]] = []  # events queued by signal handlers
         self.seq = 0
         self.requester, self.solo, self.run_id = "", False, ""  # set in run(); defaults guard early signals
@@ -94,6 +96,7 @@ class TaskWorkflow:
 
     async def _gate(self, nid: str) -> str:
         self.waiting_gate, self.decision = nid, None
+        self.gate_n[nid] = self.gate_n.get(nid, 0) + 1
         self._emit("gate_waiting", nid, {})
         await self._wait(lambda: self.decision is not None)
         self.waiting_gate = None
@@ -105,6 +108,7 @@ class TaskWorkflow:
 
     async def _pause(self, nid: str, reason: str) -> None:
         self.paused, self.resumed = True, False  # resumes sent before this point are discarded
+        self.pause_n += 1
         self._emit("paused", nid, {"reason": reason})
         await self._flush()
         try:
@@ -151,7 +155,8 @@ class TaskWorkflow:
         if node_id != self.waiting_gate or self.decision is not None:
             return ignored("not waiting")
         ok = await workflow.execute_activity(
-            "verify_approval", {"run_id": self.run_id, "node": node_id, "user": user, "decision": status, "proof": proof},
+            "verify_approval", {"run_id": self.run_id, "node": node_id, "user": user, "decision": status, "proof": proof,
+             "n": self.gate_n.get(node_id, 0)},
             start_to_close_timeout=timedelta(seconds=30), retry_policy=_RETRY3)
         kind = self.nodes[node_id].kind
         # re-check after the await: another signal may have decided meanwhile
@@ -175,7 +180,8 @@ class TaskWorkflow:
     async def _authorized(self, action: str, user: str, proof: str) -> bool:
         """resume and kill carry the same HMAC proof as a gate decision (node "-", decision = the action)."""
         ok = await workflow.execute_activity(
-            "verify_approval", {"run_id": self.run_id, "node": "-", "user": user, "decision": action, "proof": proof},
+            "verify_approval", {"run_id": self.run_id, "node": "-", "user": user, "decision": action, "proof": proof,
+             "n": self.pause_n if action == "resume" else 0},
             start_to_close_timeout=timedelta(seconds=30), retry_policy=_RETRY3)
         if not ok:
             self._emit("gate_ignored", self.current, {"decision": action, "user": user, "reason": "bad proof"})
@@ -215,4 +221,4 @@ class TaskWorkflow:
     @workflow.query
     def state(self) -> dict:
         return {"current": self.current, "waiting_gate": self.waiting_gate, "paused": self.paused,
-                "loops": dict(self.loops)}
+                "loops": dict(self.loops), "gate_n": dict(self.gate_n), "pause_n": self.pause_n}

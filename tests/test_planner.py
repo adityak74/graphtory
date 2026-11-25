@@ -60,6 +60,15 @@ def test_planner_never_chooses_what_runs_on_the_host(monkeypatch, repo):
     assert plan.title == "add multiply"
 
 
+def test_planner_cannot_set_a_zero_or_negative_loop_cap(monkeypatch, repo):
+    def neg(p):
+        for e in p["edges"]:
+            if e.get("max_loops"):
+                e["max_loops"] = -1
+    _, go = plan_with(monkeypatch, repo, [good(edit=neg)])
+    assert min(e.max_loops for e in go().edges if e.max_loops is not None) >= 1
+
+
 def test_bad_reply_is_retried_with_the_reason(monkeypatch, repo):
     ad, go = plan_with(monkeypatch, repo, ["sorry, no json here", good()])
     assert go().node("build")

@@ -14,8 +14,10 @@ def base(*, review=True, gate=True, verify_ok=True, back_loops=3, extra=None, ed
     g.node("build", "build")
     if review:
         g.node("review", "review")
+    g.node("team_review", "team_review")
+    g.node("merge_gate", "merge_gate")
     g.node("verify", "verify", judge=True, locked=verify_ok, signals=[SIG])
-    chain = ["proposal"] + (["plan_gate"] if gate else []) + ["build"] + (["review"] if review else []) + ["verify"]
+    chain = ["proposal"] + (["plan_gate"] if gate else []) + ["build"] + (["review"] if review else []) + ["team_review", "merge_gate", "verify"]
     for a, b in zip(chain, chain[1:]):
         g.edge(a, b)
     g.edge("verify", "build", "fail", max_loops=back_loops)
@@ -94,14 +96,17 @@ def two_builds(**kw):
     """proposal -> plan_gate -> build_a -> build_b -> review -> verify; review and verify loop back to build_a."""
     g = Graph("t", "t")
     for i, k in [("proposal", "proposal"), ("plan_gate", "plan_gate"), ("build_a", "build"), ("build_b", "build"),
-                 ("review", "review"), ("merge", "merge")]:
+                 ("review", "review"), ("team_review", "team_review"), ("merge_gate", "merge_gate"), ("merge", "merge")]:
         g.node(i, k)
     g.node("verify", "verify", judge=True, locked=True, signals=[SIG])
     for a, b in [("proposal", "plan_gate"), ("build_a", "build_b"), ("build_b", "review")]:
         g.edge(a, b)
     g.edge("plan_gate", "build_a", "approved")
     g.edge("plan_gate", "proposal", "rejected", 3)
-    g.edge("review", "merge", "pass")
+    g.edge("review", "team_review", "pass")
+    g.edge("team_review", "merge_gate", "approved")
+    g.edge("team_review", "build_a", "rejected", 3)
+    g.edge("merge_gate", "merge", "approved")
     g.edge("review", "build_a", "fail", 2)
     g.edge("merge", "verify", "pass")
     g.edge("verify", "build_a", "fail", 2)
@@ -128,3 +133,34 @@ def test_a_path_that_skips_build_is_refused():
     p = two_builds()
     p.edges.append(Edge(src="plan_gate", dst="review", when="approved"))  # a second route that never meets a build
     assert any("build" in e for e in validate(p))
+
+
+def _without(p, kind):
+    """Drop every node of a kind and wire its predecessors straight to its approved/forward successors."""
+    ids = {n.id for n in p.nodes if n.kind == kind}
+    ins = [e for e in p.edges if e.dst in ids]
+    outs = [e for e in p.edges if e.src in ids and e.when in ("always", "pass", "approved")]
+    p.nodes = [n for n in p.nodes if n.id not in ids]
+    p.edges = [e for e in p.edges if e.src not in ids and e.dst not in ids] + [
+        Edge(src=i.src, dst=o.dst, when=i.when, max_loops=i.max_loops) for i in ins for o in outs]
+    return p
+
+
+def test_a_plan_without_the_team_review_gate_is_refused():
+    assert any("team_review" in e for e in validate(_without(two_builds(), "team_review")))
+
+
+def test_a_plan_without_the_merge_gate_is_refused():
+    assert any("merge_gate" in e for e in validate(_without(two_builds(), "merge_gate")))
+
+
+def test_a_deploy_node_needs_a_deploy_gate():
+    p = two_builds()
+    p.nodes.append(Node(id="deploy", kind="deploy"))
+    p.edges = [e for e in p.edges if not (e.src == "merge" and e.dst == "verify")] + [
+        Edge(src="merge", dst="deploy", when="pass"), Edge(src="deploy", dst="verify", when="always")]
+    assert any("deploy_gate" in e for e in validate(p))
+    p.nodes.append(Node(id="deploy_gate", kind="deploy_gate"))
+    p.edges = [e for e in p.edges if not (e.src == "merge" and e.dst == "deploy")] + [
+        Edge(src="merge", dst="deploy_gate", when="pass"), Edge(src="deploy_gate", dst="deploy", when="approved")]
+    assert not any("deploy_gate" in e for e in validate(p))

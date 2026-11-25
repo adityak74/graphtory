@@ -31,7 +31,7 @@ const store = (k: string, v?: string) => {
 };
 
 /** The board's one write: approve or reject a waiting gate. The workflow checks the proof and the requester again. */
-function GateActions({ runId, node }: { runId: string; node: string }) {
+function GateActions({ runId, node, n }: { runId: string; node: string; n: number }) {
   const qc = useQueryClient();
   const { data: cfg } = useQuery(configQuery);
   const [user, setUser] = useState(() => store("gt-user"));
@@ -40,7 +40,7 @@ function GateActions({ runId, node }: { runId: string; node: string }) {
   const send = useMutation({
     mutationFn: async (decision: "approve" | "reject") => {
       store("gt-user", user);
-      const proof = cfg?.auth ? await approvalProof(token, runId, node, decision === "approve" ? "approved" : "rejected") : "";
+      const proof = cfg?.auth ? await approvalProof(token, runId, node, decision === "approve" ? "approved" : "rejected", n) : "";
       await decide(runId, node, { decision, user, proof, reason });
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["run", runId] }),
@@ -97,7 +97,7 @@ export function NodePanel({ run, nodeId }: { run: RunView; nodeId?: string }) {
       {state === "waiting" && (
         <>
           <p className="dim">Waiting for approval</p>
-          <GateActions runId={run.run_id} node={node.id} />
+          <GateActions runId={run.run_id} node={node.id} n={run.events.filter((e) => e.type === "gate_waiting" && e.node_id === node.id).length} />
           <details>
             <summary>Or from a terminal</summary>
             <CopyCommand text={`graphtory approve ${run.run_id} ${node.id} --user NAME`} />

@@ -146,8 +146,9 @@ def approvers() -> dict | None:
         return None
 
 
-def approval_proof(token: str, run_id: str, node: str, decision: str) -> str:
-    return hmac.new(token.encode(), f"{run_id}|{node}|{decision}".encode(), "sha256").hexdigest()
+def approval_proof(token: str, run_id: str, node: str, decision: str, n: int = 0) -> str:
+    """n = how many times this gate has opened (or the run has paused, for resume), so a captured proof is dead next time."""
+    return hmac.new(token.encode(), f"{run_id}|{node}|{decision}|{n}".encode(), "sha256").hexdigest()
 
 
 @activity.defn(name="verify_approval")
@@ -157,7 +158,7 @@ async def verify_approval(req: dict) -> bool:
         return True
     tok = keys.get(req["user"])
     return bool(tok) and hmac.compare_digest(
-        approval_proof(tok, req["run_id"], req["node"], req["decision"]), req.get("proof", ""))
+        approval_proof(tok, req["run_id"], req["node"], req["decision"], req.get("n", 0)), req.get("proof", ""))
 
 
 @activity.defn(name="record_event")

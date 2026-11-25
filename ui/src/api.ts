@@ -40,11 +40,11 @@ export const runQuery = (id: string) =>
 
 export const configQuery = queryOptions({ queryKey: ["config"], queryFn: () => get<{ auth: boolean }>("/api/config"), staleTime: Infinity });
 
-/** HMAC-SHA256(token, run|node|decision) as hex: the same proof `graphtory approve` sends. The token never leaves the browser. */
-export async function approvalProof(token: string, runId: string, node: string, decision: "approved" | "rejected") {
+/** HMAC-SHA256(token, run|node|decision|n) as hex, n = how many times the gate has opened: the same proof `graphtory approve` sends. The token never leaves the browser. */
+export async function approvalProof(token: string, runId: string, node: string, decision: "approved" | "rejected", n = 0) {
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey("raw", enc.encode(token), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(`${runId}|${node}|${decision}`));
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(`${runId}|${node}|${decision}|${n}`));
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
