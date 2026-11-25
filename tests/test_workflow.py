@@ -259,3 +259,31 @@ def test_bad_proof_is_ignored_and_gate_stays_open():
         assert (await h.query(TaskWorkflow.state))["waiting_gate"] == "plan_gate"
         assert await approve_all(h) == "pass"
     run(body)
+
+
+def test_kill_needs_a_valid_proof_when_authentication_is_on():
+    async def body(h, stubs):
+        stubs.proofs["mallory"] = False
+        await until(h, gate("plan_gate"))
+        await h.signal(TaskWorkflow.kill, args=["mallory", "forged"])
+        await until(h, lambda s: "gate_ignored" in stubs.types())
+        assert (await h.query(TaskWorkflow.state))["waiting_gate"] == "plan_gate"  # still alive
+        await h.signal(TaskWorkflow.kill, args=["alice", "good"])
+        assert await h.result() == "killed"
+    run(body)
+
+
+def test_resume_needs_a_valid_proof_when_authentication_is_on():
+    async def body(h, stubs):
+        stubs.proofs["mallory"] = False
+        await until(h, gate("plan_gate"))
+        await h.signal(TaskWorkflow.approve, args=["plan_gate", "alice"])
+        await until(h, lambda s: s["paused"])
+        await h.signal(TaskWorkflow.resume, args=["mallory", "forged"])
+        await until(h, lambda s: "gate_ignored" in stubs.types())
+        assert (await h.query(TaskWorkflow.state))["paused"]                      # forged resume did nothing
+        await h.signal(TaskWorkflow.resume, args=["alice", "good"])
+        await until(h, gate("team_review"))
+        await h.signal(TaskWorkflow.kill)                                         # unsigned still works when stubs say yes
+        assert await h.result() == "killed"
+    run(body, script={"build": ["cap"]})

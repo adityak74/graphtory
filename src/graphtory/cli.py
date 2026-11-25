@@ -106,15 +106,20 @@ async def _amain(args, client: Client | None) -> int:
         h = client.get_workflow_handle(args.run_id)
         user = args.user or _user()
         decision = "approved" if cmd == "approve" else "rejected"
-        token = os.environ.get("GRAPHTORY_TOKEN") or (approvers() or {}).get(user)
-        proof = approval_proof(token, args.run_id, args.node, decision) if token else ""
+        proof = _proof(user, args.run_id, args.node, decision)
         if cmd == "approve":
             await h.signal("approve", args=[args.node, user, proof])
         else:
             await h.signal("reject", args=[args.node, user, args.reason, proof])
     elif cmd == "resume":
-        await client.get_workflow_handle(args.run_id).signal("resume")
+        user = _user()
+        await client.get_workflow_handle(args.run_id).signal("resume", args=[user, _proof(user, args.run_id, "-", "resume")])
     return 0
+
+
+def _proof(user: str, run_id: str, node: str, decision: str) -> str:
+    token = os.environ.get("GRAPHTORY_TOKEN") or (approvers() or {}).get(user)
+    return approval_proof(token, run_id, node, decision) if token else ""
 
 
 async def _kill(client: Client | None) -> int:
@@ -132,7 +137,7 @@ async def _kill(client: Client | None) -> int:
         client = client or await Client.connect(os.environ.get("TEMPORAL_ADDRESS", "localhost:7233"))
         async for wf in client.list_workflows('WorkflowType = "TaskWorkflow" AND ExecutionStatus = "Running"'):
             try:
-                await client.get_workflow_handle(wf.id).signal("kill")
+                await client.get_workflow_handle(wf.id).signal("kill", args=[_user(), _proof(_user(), wf.id, "-", "kill")])
             except Exception as e:
                 rc = 1
                 print(f"kill signal failed for {wf.id}: {e}", file=sys.stderr)

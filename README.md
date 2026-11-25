@@ -95,7 +95,7 @@ For feature work, `graphtory plan` has an agent design the graph in a throwaway 
 
 ## Known limits
 
-- Gate authentication is opt-in. `graphtory approver-add NAME` turns it on: approvals then carry an HMAC of the approver's token (per run, node and decision), and forged, borrowed or missing proofs are ignored. With no `approvers.json`, `--user` is honour-system. Anyone who can signal Temporal directly can still `resume` or `kill`; put Temporal's own auth in front of it.
+- Gate authentication is opt-in. `graphtory approver-add NAME` turns it on: approvals then carry an HMAC of the approver's token (per run, node and decision), and forged, borrowed or missing proofs are ignored. With no `approvers.json`, `--user` is honour-system. `resume` and `kill` carry the same proof (per run and per action), so with authentication on a forged or missing proof is ignored and logged. A `kill` from someone who is not an approver does nothing, so to stop everything without a token, stop the worker. Anyone who can reach Temporal can still terminate a workflow through its own API; put Temporal's auth in front of it.
 - The Claude adapter runs Bash inside the SDK sandbox (writes only to the worktree, no network, no host reads) and denies the file tools outside the worktree. Checked with a 10-route escape drill on macOS; not tested on Linux. Other adapters bring their own isolation.
 - `git add -A` commits whatever the agent writes to the worktree branch.
 - `kill` stops workflows at the next node boundary (stop the worker to hard-stop) but revokes creds immediately.

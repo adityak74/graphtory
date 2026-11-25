@@ -172,14 +172,24 @@ class TaskWorkflow:
     async def reject(self, node_id: str, user: str, reason: str, proof: str = "") -> None:
         await self._decide(node_id, user, "rejected", reason, proof)
 
+    async def _authorized(self, action: str, user: str, proof: str) -> bool:
+        """resume and kill carry the same HMAC proof as a gate decision (node "-", decision = the action)."""
+        ok = await workflow.execute_activity(
+            "verify_approval", {"run_id": self.run_id, "node": "-", "user": user, "decision": action, "proof": proof},
+            start_to_close_timeout=timedelta(seconds=30), retry_policy=_RETRY3)
+        if not ok:
+            self._emit("gate_ignored", self.current, {"decision": action, "user": user, "reason": "bad proof"})
+        return ok
+
     @workflow.signal
-    def resume(self) -> None:
-        if self.paused:
+    async def resume(self, user: str = "", proof: str = "") -> None:
+        if self.paused and await self._authorized("resume", user, proof):
             self.resumed = True
 
     @workflow.signal
-    def kill(self) -> None:
-        self.killed = True
+    async def kill(self, user: str = "", proof: str = "") -> None:
+        if await self._authorized("kill", user, proof):
+            self.killed = True
 
     @workflow.signal
     def add_node(self, node_json: str, after: str) -> None:
