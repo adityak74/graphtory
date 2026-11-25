@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import json
 import os
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -15,7 +16,7 @@ from temporalio.common import VersioningBehavior
 
 from graphtory.mcp_server import build_server
 from graphtory.plan import Plan
-from graphtory.runner.activities import ACTIVITIES, db_path, graphtory_home
+from graphtory.runner.activities import ACTIVITIES, approval_proof, approvers, db_path, graphtory_home
 from graphtory.runner.workflow import TASK_QUEUE, TaskWorkflow
 from graphtory.templates.bugfix import bugfix_plan
 from graphtory.validate import validate
@@ -48,6 +49,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("worker")
     sub.add_parser("mcp")
     sub.add_parser("kill")
+    sub.add_parser("approver-add").add_argument("name")
     r = sub.add_parser("run")
     r.add_argument("--repo", required=True)
     r.add_argument("--title", required=True)
@@ -94,10 +96,13 @@ async def _amain(args, client: Client | None) -> int:
     elif cmd in ("approve", "reject"):
         h = client.get_workflow_handle(args.run_id)
         user = args.user or _user()
+        decision = "approved" if cmd == "approve" else "rejected"
+        token = os.environ.get("GRAPHTORY_TOKEN") or (approvers() or {}).get(user)
+        proof = approval_proof(token, args.run_id, args.node, decision) if token else ""
         if cmd == "approve":
-            await h.signal("approve", args=[args.node, user])
+            await h.signal("approve", args=[args.node, user, proof])
         else:
-            await h.signal("reject", args=[args.node, user, args.reason])
+            await h.signal("reject", args=[args.node, user, args.reason, proof])
     elif cmd == "resume":
         await client.get_workflow_handle(args.run_id).signal("resume")
     return 0
@@ -128,6 +133,21 @@ async def _kill(client: Client | None) -> int:
     return rc
 
 
+def _approver_add(name: str) -> int:
+    path = os.path.join(graphtory_home(), "approvers.json")
+    keys = approvers() or {}
+    if name in keys:
+        print(f"{name} already exists", file=sys.stderr)
+        return 2
+    keys[name] = secrets.token_hex(16)
+    os.makedirs(graphtory_home(), exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(keys, f)
+    print(f"{name}: token {keys[name]}  (set GRAPHTORY_TOKEN to approve from another machine)")
+    return 0
+
+
 def _mcp() -> int:
     home = graphtory_home()
     srv = build_server(db_path(), os.path.join(home, "notes"))
@@ -139,7 +159,13 @@ def main(argv: list[str] | None = None, client: Client | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.cmd == "mcp":
         return _mcp()
+    if args.cmd == "approver-add":
+        return _approver_add(args.name)
     if args.cmd == "run":  # validate before touching Temporal
+        keys = approvers()
+        if keys is not None and _user() not in keys:
+            print(f"gate authentication is on and {_user()!r} is not an approver (graphtory approver-add)", file=sys.stderr)
+            return 2
         plan = args.plan = bugfix_plan(uuid.uuid4().hex[:8], args.title, args.test_cmd, args.agent)
         errs = validate(plan)
         if errs:

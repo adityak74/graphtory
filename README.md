@@ -64,6 +64,7 @@ uv run graphtory run --repo PATH --title "fix the failing test" \
     --test-cmd "pytest -q" --agent claude --solo
 uv run graphtory show RUN_ID                  # state, plan, PASS signals
 uv run graphtory approve RUN_ID plan_gate --user bob
+uv run graphtory approver-add bob            # optional: require a per-approver token on gates
 ```
 
 - Use `--agent fake` to walk the whole graph without calling a model.
@@ -80,8 +81,8 @@ Plans are code, so they diff, review and test like code. The bug-fix template is
 
 ## Known limits
 
-- Gate identity is unauthenticated: `--user` is honour-system.
-- The sandbox is a convention, not a boundary: an agent with Bash can reach the host.
+- Gate authentication is opt-in. `graphtory approver-add NAME` turns it on: approvals then carry an HMAC of the approver's token (per run, node and decision), and forged, borrowed or missing proofs are ignored. With no `approvers.json`, `--user` is honour-system. Anyone who can signal Temporal directly can still `resume` or `kill`; put Temporal's own auth in front of it.
+- The Claude adapter runs Bash inside the SDK sandbox (writes only to the worktree, no network, no host reads) and denies the file tools outside the worktree. Checked with a 10-route escape drill on macOS; not tested on Linux. Other adapters bring their own isolation.
 - `git add -A` commits whatever the agent writes to the worktree branch.
 - `kill` stops workflows at the next node boundary (stop the worker to hard-stop) but revokes creds immediately.
 - The local MCP server on 127.0.0.1:7801 is unauthenticated.

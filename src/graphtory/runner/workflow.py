@@ -144,22 +144,33 @@ class TaskWorkflow:
             except ActivityError:
                 workflow.logger.warning("record_event failed for seq %s", self.seq)
 
-    def _decide(self, node_id: str, user: str, status: str, reason: str) -> None:
-        kind = self.nodes[node_id].kind if node_id in self.nodes else None
+    async def _decide(self, node_id: str, user: str, status: str, reason: str, proof: str) -> None:
+        def ignored(why: str) -> None:
+            self._emit("gate_ignored", node_id, {"decision": status, "user": user, "reason": why})
+
+        if node_id != self.waiting_gate or self.decision is not None:
+            return ignored("not waiting")
+        ok = await workflow.execute_activity(
+            "verify_approval", {"run_id": self.run_id, "node": node_id, "user": user, "decision": status, "proof": proof},
+            start_to_close_timeout=timedelta(seconds=30), retry_policy=_RETRY3)
+        kind = self.nodes[node_id].kind
+        # re-check after the await: another signal may have decided meanwhile
+        if node_id != self.waiting_gate or self.decision is not None:
+            return ignored("not waiting")
+        if not ok:
+            return ignored("bad proof")
         # ponytail: solo fallback is spec gap 4
-        if node_id != self.waiting_gate or self.decision is not None or (
-                kind in SELF_GUARDED and user == self.requester and not self.solo):
-            self._emit("gate_ignored", node_id, {"decision": status, "user": user})
-            return
+        if kind in SELF_GUARDED and user == self.requester and not self.solo:
+            return ignored("self-approval")
         self.decision = (status, user, reason)
 
     @workflow.signal
-    def approve(self, node_id: str, user: str) -> None:
-        self._decide(node_id, user, "approved", "")
+    async def approve(self, node_id: str, user: str, proof: str = "") -> None:
+        await self._decide(node_id, user, "approved", "", proof)
 
     @workflow.signal
-    def reject(self, node_id: str, user: str, reason: str) -> None:
-        self._decide(node_id, user, "rejected", reason)
+    async def reject(self, node_id: str, user: str, reason: str, proof: str = "") -> None:
+        await self._decide(node_id, user, "rejected", reason, proof)
 
     @workflow.signal
     def resume(self) -> None:
