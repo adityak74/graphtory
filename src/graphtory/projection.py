@@ -95,6 +95,29 @@ class Projection:
     def _rows(self, sql, run_id, cols):
         return [dict(zip(cols, r)) for r in self._db.execute(sql, (run_id,))]
 
+    def runs(self) -> list[dict]:
+        """Every run, oldest first: id, title, and a status derived from its events."""
+        out = []
+        for rid, data in self._db.execute("SELECT run_id, data FROM events WHERE type='run_started' ORDER BY rowid").fetchall():
+            kinds = dict(self._db.execute("SELECT type, MAX(seq) FROM events WHERE run_id=? AND seq>0 GROUP BY type", (rid,)))
+            fin = self._db.execute("SELECT data FROM events WHERE run_id=? AND type='run_finished'", (rid,)).fetchone()
+            if fin:
+                status = json.loads(fin[0])["status"]
+            elif kinds.get("paused", 0) > kinds.get("resumed", 0):
+                status = "paused"
+            else:
+                status = "waiting" if "waiting" in self.node_states(rid).values() else "running"
+            out.append({"run_id": rid, "title": json.loads(json.loads(data)["plan"])["title"], "status": status})
+        return out
+
+    def run_started(self, run_id) -> dict | None:
+        r = self._db.execute("SELECT data FROM events WHERE run_id=? AND type='run_started'", (run_id,)).fetchone()
+        return json.loads(json.loads(r[0])["plan"]) if r else None
+
+    def events(self, run_id) -> list[dict]:
+        rows = self._db.execute("SELECT seq, type, node_id, data FROM events WHERE run_id=? AND seq>0 ORDER BY seq", (run_id,))
+        return [{"seq": q, "type": t, "node_id": n, "data": json.loads(d)} for q, t, n, d in rows]
+
     def facts(self, run_id) -> list[dict]:
         return self._rows("SELECT run_id,text,source_node FROM facts WHERE run_id=? ORDER BY rowid", run_id,
                           ("run_id", "text", "source_node"))

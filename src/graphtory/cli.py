@@ -49,6 +49,8 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("worker")
     sub.add_parser("mcp")
     sub.add_parser("kill")
+    ui = sub.add_parser("ui")
+    ui.add_argument("--port", type=int, default=7802)
     sub.add_parser("approver-add").add_argument("name")
     pl = sub.add_parser("plan")
     pl.add_argument("--repo", required=True)
@@ -172,6 +174,18 @@ def _plan(args) -> int:
     return 0
 
 
+def _ui(port: int) -> int:
+    from graphtory.ui import make_server
+
+    srv = make_server(db_path(), port)
+    print(f"graphtory board on http://127.0.0.1:{port} (read-only, reads {db_path()})")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
 def _mcp() -> int:
     home = graphtory_home()
     srv = build_server(db_path(), os.path.join(home, "notes"))
@@ -185,6 +199,8 @@ def main(argv: list[str] | None = None, client: Client | None = None) -> int:
         return _mcp()
     if args.cmd == "approver-add":
         return _approver_add(args.name)
+    if args.cmd == "ui":
+        return _ui(args.port)
     if args.cmd == "plan":
         return _plan(args)
     if args.cmd == "run":  # validate before touching Temporal
