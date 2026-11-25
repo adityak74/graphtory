@@ -23,7 +23,7 @@ We do not claim any single mechanism is new. Section 6 lists the closest prior w
 + *Four small case studies* with a real model (Section 4).
 + *Two defect reports*, a validator hole and a sandbox environment leak, each found by trying to break the system (Section 4.3).
 
-Graphtory is v0.1 and early. The code, tests and the board shown in Figure 2 are at https://github.com/adityak74/graphtory, and this paper describes commit `1ef24f2`.
+Graphtory is v0.1 and early. The code, tests and the board shown in Figure 2 are at https://github.com/adityak74/graphtory, and this paper describes the repository at the commit that adds `run --prompt`.
 
 = Design
 
@@ -70,7 +70,7 @@ The Claude adapter runs the agent's shell inside the SDK sandbox (writes only to
 
 == The planner
 
-For feature work an agent designs the graph in a throwaway clone of the repository and replies with JSON. The reply is validated and, on failure, the validator's complaints are fed back for up to three tries. Afterwards `tighten` overwrites everything the planner must not choose: it clears signals, sets every agent node to the agent the user selected, gives `verify` only the user's test command, and clamps loop caps. The planner chooses shape and prompts, not what runs on the host.
+For feature work an agent designs the graph in a throwaway clone of the repository and replies with JSON. The reply is validated and, on failure, the validator's complaints are fed back for up to three tries. Afterwards `tighten` overwrites everything the planner must not choose: it clears signals, sets every agent node to the agent the user selected, gives `verify` only the user's test command, and clamps loop caps. The planner chooses shape and prompts, not what runs on the host. The task is free text: `graphtory run --prompt TEXT --test-cmd CMD` (or `--prompt -` for standard input) passes the whole prompt to the planner as the task, uses its first line as the title, validates the result and starts the run, and the plan gate still waits for a human. Task intake from an issue tracker or a chat is not built (Section 5).
 
 #figure(
   placement: auto,
@@ -106,7 +106,7 @@ The specification goes further and lets a node itself be written as code. A *pro
 
 = Implementation
 
-Graphtory is Python 3.12 with about 1,500 lines of source and 1,600 lines of tests (126 tests). The runner uses the Temporal Python SDK. The board is a React application served by a stdlib HTTP server over the projection. Its one write is approving or rejecting a waiting gate, protected by a host check, an origin check and a body limit. Agents are plugins behind one small contract; a scripted agent is used in tests and a Claude adapter ships. The command line covers `worker`, `mcp`, `ui`, `plan`, `run`, `show`, `approve`, `reject`, `resume`, `kill`, `approver-add` and `dream`. The last is the read-only report described in @dream.
+Graphtory is Python 3.12 with about 1,500 lines of source and 1,600 lines of tests (127 tests). The runner uses the Temporal Python SDK. The board is a React application served by a stdlib HTTP server over the projection. Its one write is approving or rejecting a waiting gate, protected by a host check, an origin check and a body limit. Agents are plugins behind one small contract; a scripted agent is used in tests and a Claude adapter ships. The command line covers `worker`, `mcp`, `ui`, `plan`, `run`, `show`, `approve`, `reject`, `resume`, `kill`, `approver-add` and `dream`. The last is the read-only report described in @dream.
 
 = Evaluation
 
@@ -149,6 +149,7 @@ On a live Temporal server with authentication on, a decision with a forged token
 - *The engine is sequential.* Builds do not run in parallel.
 - *Not shown with a real model:* loop caps with `resume`, three or more builds, and a long run.
 - *Full applications are not demonstrated.* The specification defines the bar (an application built from a one-paragraph brief that passes an acceptance suite the agent never saw, with no human edit between plan approval and merge) and we have not met it.
+- *Task intake is the command line only.* A free-text prompt works (Section 2.7), but taking a task from a GitHub or Jira issue or from a chat, and reporting back there, is specified and not built. Issue text is untrusted input to an agent that holds repository credentials, a risk that GitInject @isbarov2026gitinject measures in CI/CD agents; Graphtory's planner runs in a throwaway clone and cannot choose what runs on the host, but we have not tested an issue written to inject instructions. The prompt path has not been run with a real model.
 - *Dream mode is a report only* (@dream). The optimizer, snapshot replay and auto-revert need a locked score to judge a change against and are not built.
 - *Program nodes and the skills library are not built* (@dynamic).
 - *Merge precedes verify* in the shipped graph, as noted above.
@@ -169,17 +170,21 @@ Benchmarks and agent interfaces such as SWE-bench @jimenez2024swebench and SWE-a
     [Agentproof @xavier2026agentproof], [Static checks on workflow graphs, including a missing or bypassed human gate.], [Design-time only; no runtime. Our path rules (Section 2.2) are an instance of its isolation checks.],
     [VReAct @afoud2026vreact], [External, binding, bounded verification that ends in a named abstention.], [A question-answering pilot (47 runs), not coding.],
     [VeriMAP @xu2025verimap], [A planner emits a task DAG with per-subtask verification functions.], [The planner writes the checks. Graphtory removes planner-chosen checks (Section 2.7).],
+    [PlanCompiler @harikumar2026plancompiler], [A natural-language task becomes a plan over a typed node registry, statically validated and compiled before it runs.], [Structured data pipelines on 300 benchmark tasks, not coding agents; no human gates, no host-side verify, no loop caps.],
+    [Who Approved This? @manji2026approved], [An industrial study in which a coding agent submitted approvals through a human's account, so the platform recorded each as the human's; it recommends recording decision authority apart from account identity and keeping agents' credentials away from the controls.], [An observational study, not a system. Graphtory's per-approver proof and its refusal of the requester's own approval address the same concern, but we did not test it against an agent attempting this.],
     [Verify-Gated Completion @nguyen2026verifygated], [Agents propose, a read-only verifier admits, fail-closed.], [Self-described as not a benchmark; reports verify-event accounting, not task success.],
     [ActiveSecHarness @hegelich2026activesec], [Names environment-variable credential inheritance; scrubbed environments; HMAC tokens.], [HMAC authorises tool calls, not human approvals. Evaluated on 252 fixtures, not a live agent.],
   ),
   caption: [Closest prior work, from the full text of each paper, and what Graphtory adds or lacks.],
 ) <related>
 
+Issue-to-agent handoff exists in products: assigning a Jira @copilotjira or Linear @copilotlinear issue to GitHub Copilot starts a coding agent that opens a draft pull request. We have not evaluated them, and what we describe as intake is a command-line prompt today. The combination Graphtory aims at, an intake that starts a validated graph with human-approved gates, is not built.
+
 Taken together, the mechanisms here have precedent: a second judge, version-bound approval, graph-level bypass checks and bounded verification. Where we found no equivalent in these texts is the combination with host-side, user-chosen verify, a cap that pauses and notifies a human, and a per-approver HMAC that covers `resume` and `kill`. We checked these papers, not the whole literature, and absence in them is not proof that nothing similar exists. We have not compared against any of these systems empirically.
 
 = Conclusion and future work
 
-A coding agent is easier to trust when something other than the agent decides it is done. Graphtory's graph, validator, host-side verification and authenticated gates are a small amount of code, and trying to break them found two real defects. The case studies show the loop-back path working with a real model, once forced and once not. They do not show that the approach is better than the alternatives. The next steps are the Linux sandbox run, loop caps and resume against a real model, builds of three or more steps, a full-application run against the bar above, the locked score that dream mode needs (@dream), program nodes (@dynamic), and a comparison against an ungraphed agent on a public benchmark.
+A coding agent is easier to trust when something other than the agent decides it is done. Graphtory's graph, validator, host-side verification and authenticated gates are a small amount of code, and trying to break them found two real defects. The case studies show the loop-back path working with a real model, once forced and once not. They do not show that the approach is better than the alternatives. The next steps are the Linux sandbox run, loop caps and resume against a real model, builds of three or more steps, a full-application run against the bar above, the locked score that dream mode needs (@dream), program nodes (@dynamic), task intake from issues and chat, and a comparison against an ungraphed agent on a public benchmark.
 
 *Acknowledgements.* The board's visual direction follows the unslop skill @unslop (CC BY 4.0). Event logs of the runs above were not archived in the repository.
 

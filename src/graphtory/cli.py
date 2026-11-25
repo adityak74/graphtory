@@ -62,6 +62,7 @@ def _parser() -> argparse.ArgumentParser:
     r = sub.add_parser("run")
     r.add_argument("--repo", required=True)
     r.add_argument("--title")
+    r.add_argument("--prompt", help="free-text task (or - for stdin); an agent designs the graph from it")
     r.add_argument("--test-cmd")
     r.add_argument("--plan", dest="plan_file", help="run a plan written by `graphtory plan` instead of the bug-fix template")
     r.add_argument("--agent", default="claude", choices=["claude", "fake"])
@@ -229,10 +230,22 @@ def main(argv: list[str] | None = None, client: Client | None = None) -> int:
             except (OSError, ValueError) as e:
                 print(f"cannot load plan: {e}", file=sys.stderr)
                 return 2
+        elif args.prompt and args.test_cmd:
+            from graphtory.planner import PlanError, make_plan
+            text = (sys.stdin.read() if args.prompt == "-" else args.prompt).strip()
+            if not text:
+                print("empty prompt", file=sys.stderr)
+                return 2
+            try:  # ponytail: plans in a throwaway clone; the plan gate still needs your approval
+                plan = args.plan = asyncio.run(make_plan(os.path.abspath(args.repo), text.splitlines()[0][:80],
+                                                         args.test_cmd, args.agent, task=text))
+            except PlanError as e:
+                print(e, file=sys.stderr)
+                return 2
         elif args.title and args.test_cmd:
             plan = args.plan = bugfix_plan(uuid.uuid4().hex[:8], args.title, args.test_cmd, args.agent)
         else:
-            print("give --plan FILE, or --title and --test-cmd", file=sys.stderr)
+            print("give --plan FILE, or --prompt/--title with --test-cmd", file=sys.stderr)
             return 2
         errs = validate(plan)
         if errs:
