@@ -54,7 +54,7 @@ Task → Proposal → Context → Plan (as code) → Validate → ✋ Approve pl
 
 ![The Graphtory board showing a finished run with a review failure and a loop back to build](docs/assets/ui.png)
 
-<sub>`/` is a live dashboard of every run (live ones first); a run opens to its graph, where `?node=review` deep-links a selection. A waiting gate shows Approve and Reject. With gate authentication on, the browser computes the HMAC proof itself and the token never reaches the server. The screenshot is the real forced-review-fail run: the review failed once, the run looped back to `build`, then merged and verified. The built app is committed under `src/graphtory/ui_dist`; to change it, `cd ui && npm ci && npm run dev` (proxies `/api` to `graphtory ui`), then `npm run build`. The status orb is from [Rare UI](https://rareui.com).</sub>
+<sub>`/` is a live overview of every run (live ones as full graphs, finished ones as a list); a run opens to its graph, where `?node=review` deep-links a selection. A waiting gate shows Approve and Reject. With gate authentication on, the browser computes the HMAC proof itself and the token never reaches the server. The screenshot is the real forced-review-fail run: the review failed once, the run looped back to `build`, then merged and verified. The built app is committed under `src/graphtory/ui_dist`; to change it, `cd ui && npm ci && npm run dev` (proxies `/api` to `graphtory ui`), then `npm run build`. The interface direction follows [unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky (CC BY 4.0): quiet graphite chrome, one status dot, color only where something is live or failed.</sub>
 
 ## Quickstart
 

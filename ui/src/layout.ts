@@ -1,10 +1,10 @@
 import type { PlanEdge, PlanNode } from "./api";
 
-export const NODE_W = 160;
-export const NODE_H = 44;
-const GAP_Y = 30;
-const GAP_X = 28;
-const ARC = 46;
+export const NODE_W = 176;
+export const NODE_H = 48;
+const GAP_Y = 24;
+const GAP_X = 32;
+const ARC = 48;
 
 export type Layout = {
   pos: Record<string, { x: number; y: number }>;
