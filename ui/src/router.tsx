@@ -1,26 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
-import { createRootRoute, createRoute, createRouter, Navigate } from "@tanstack/react-router";
-import { runsQuery } from "./api";
+import { createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
+import { Dashboard } from "./components/Dashboard";
 import { RunPage } from "./components/RunPage";
 import { Shell } from "./components/Shell";
 
 const rootRoute = createRootRoute({ component: Shell });
 
-function Latest() {
-  const { data } = useQuery(runsQuery);
-  const latest = data?.at(-1);
-  if (latest) return <Navigate to="/runs/$runId" params={{ runId: latest.run_id }} replace />;
-  return (
-    <div className="empty">
-      <h2>No runs yet</h2>
-      <p>
-        Start one with <code>graphtory run</code> or <code>graphtory plan</code>; it appears here as soon as it starts.
-      </p>
-    </div>
-  );
-}
-
-const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: Latest });
+const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: Dashboard });
 
 const runRoute = createRoute({
   getParentRoute: () => rootRoute,

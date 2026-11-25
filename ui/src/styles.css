@@ -79,3 +79,18 @@ button.th { display: inline-flex; gap: 4px; align-items: center; background: non
 
 @media (max-width: 900px) { .body { grid-template-columns: 1fr; } nav.runs { border-right: 0; border-bottom: 1px solid var(--line); max-height: 180px; } .cols { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { .spin, .gnode.run rect { animation: none; } .bar span { transition: none; } }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; }
+a.tile { display: flex; flex-direction: column; gap: 6px; color: inherit; text-decoration: none; transition: border-color .15s; }
+a.tile:hover { border-color: var(--faint); }
+a.tile .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+a.tile strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.small { font-size: 12px; }
+svg.graph.mini { width: 100%; max-height: 360px; pointer-events: none; margin-top: 6px; }
+
+form.gate { display: grid; gap: 8px; margin: 8px 0; } form.gate label { display: grid; gap: 3px; font-size: 12px; color: var(--dim); }
+form.gate input { padding: 6px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-size: 13px; }
+.actions { display: flex; gap: 8px; }
+.btn { flex: 1; padding: 7px 12px; border-radius: 8px; border: 1px solid currentColor; background: transparent; font-weight: 600; }
+.btn.ok { color: var(--ok); } .btn.bad { color: var(--bad); } .btn:hover:not(:disabled) { background: color-mix(in srgb, currentColor 14%, transparent); }
+.btn:disabled { opacity: .4; cursor: not-allowed; } .err { color: var(--bad); }

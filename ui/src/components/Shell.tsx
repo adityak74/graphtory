@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet } from "@tanstack/react-router";
-import { TriangleAlert } from "lucide-react";
+import { LayoutGrid, TriangleAlert } from "lucide-react";
 import { runsQuery } from "../api";
 import { kindOf } from "./StatusBadge";
 
@@ -10,7 +10,7 @@ export function Shell() {
     <div className="shell">
       <header className="top">
         <strong>Graphtory</strong>
-        <span className="dim">read-only board · refreshes every 2s</span>
+        <span className="dim">live board · refreshes every 2s</span>
       </header>
       {isError && (
         <div className="banner" role="alert">
@@ -19,6 +19,13 @@ export function Shell() {
       )}
       <div className="body">
         <nav className="runs" aria-label="Runs">
+          <Link to="/" className="run" activeOptions={{ exact: true }} activeProps={{ className: "run active" }}>
+            <span className="run-title">
+              <LayoutGrid size={14} aria-hidden />
+              <span>Dashboard</span>
+            </span>
+            <small>all runs, live</small>
+          </Link>
           {runs?.length === 0 && <p className="dim pad">No runs yet.</p>}
           {runs
             ?.slice()
