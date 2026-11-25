@@ -1,3 +1,5 @@
+import os
+
 from graphtory.plugins import AgentResult, CapExceeded, parse_verdict
 
 REVIEW_KINDS = {"review", "adversarial_review"}
@@ -30,22 +32,57 @@ def to_result(review: bool, messages) -> AgentResult:
     return AgentResult(parse_verdict(out) if review else "pass", out)
 
 
+def outside(workdir: str, tool_input: dict) -> str | None:
+    """The first path in a file-tool call that resolves outside the worktree, else None."""
+    root = os.path.realpath(workdir)
+    cands = [tool_input.get(k) for k in ("file_path", "path", "notebook_path") if tool_input.get(k)]
+    pat = tool_input.get("pattern")  # Glob patterns can be absolute or climb out
+    if isinstance(pat, str) and (pat.startswith(("/", "~")) or ".." in pat.split("/")):
+        cands.append(pat)
+    for c in cands:
+        p = os.path.realpath(os.path.join(root, os.path.expanduser(c)))
+        if p != root and not p.startswith(root + os.sep):
+            return c
+    return None
+
+
+def _guard(workdir: str):
+    async def hook(input_data, tool_use_id, context):
+        bad = outside(workdir, input_data.get("tool_input") or {})
+        if bad is None:
+            return {}
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                       "permissionDecisionReason": f"{bad} is outside the run's worktree"}}
+    return hook
+
+
+def build_options(node, workdir, mcp_url):
+    from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
+
+    # The SDK sandbox confines Bash (writes to the worktree, no host reads, no network); it does not cover the
+    # file tools, so a PreToolUse hook denies those outside the worktree. Seatbelt-tested on macOS only.
+    return ClaudeAgentOptions(
+        cwd=workdir,
+        model=node.model,
+        permission_mode="acceptEdits",
+        setting_sources=[],  # don't inherit host user/project settings
+        allowed_tools=["Read", "Write", "Edit", "Glob", "Grep", "Bash", "mcp__graphtory"],
+        env={"GRAPHTORY_DB": "", "GRAPHTORY_HOME": ""},
+        mcp_servers={"graphtory": {"type": "http", "url": mcp_url}},
+        sandbox={"enabled": True, "allowUnsandboxedCommands": False, "autoAllowBashIfSandboxed": True,
+                 "filesystem": {"denyRead": [os.path.expanduser("~")], "allowRead": [workdir]}},
+        hooks={"PreToolUse": [HookMatcher(matcher="Read|Write|Edit|Glob|Grep|NotebookEdit", hooks=[_guard(workdir)])]},
+    )
+
+
 class ClaudeAdapter:
     capabilities = {"build", "review"}
 
     async def run(self, node, prompt, workdir, mcp_url) -> AgentResult:
-        from claude_agent_sdk import ClaudeAgentOptions, query
+        from claude_agent_sdk import query
 
         review = node.kind in REVIEW_KINDS
         # ponytail: max_budget_usd not wired yet (Node has no budget field); error_max_budget_usd mapping is inert until it is.
-        options = ClaudeAgentOptions(
-            cwd=workdir,
-            model=node.model,
-            permission_mode="acceptEdits",
-            setting_sources=[],  # don't inherit host user/project settings
-            allowed_tools=["Read", "Write", "Edit", "Glob", "Grep", "Bash", "mcp__graphtory"],
-            env={"GRAPHTORY_DB": "", "GRAPHTORY_HOME": ""},
-            mcp_servers={"graphtory": {"type": "http", "url": mcp_url}},
-        )
+        options = build_options(node, workdir, mcp_url)
         msgs = [m async for m in query(prompt=prompt + (SUFFIX if review else ""), options=options)]
         return to_result(review, msgs)

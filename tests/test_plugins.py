@@ -89,3 +89,33 @@ def test_claude_options(monkeypatch):
     assert o.permission_mode == "acceptEdits" and o.setting_sources == []
     assert o.allowed_tools == ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "mcp__graphtory"]
     assert o.env == {"GRAPHTORY_DB": "", "GRAPHTORY_HOME": ""} and o.cwd == "/wd"
+    assert o.sandbox["enabled"] and o.sandbox["allowUnsandboxedCommands"] is False
+    assert o.sandbox["filesystem"]["allowRead"] == ["/wd"] and o.hooks["PreToolUse"]
+
+
+def test_file_tools_cannot_leave_the_worktree(tmp_path):
+    import os
+
+    from graphtory.adapters.claude import outside
+
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (tmp_path / "secret").write_text("x")
+    os.symlink(tmp_path / "secret", wt / "link")
+    wd = str(wt)
+    assert outside(wd, {"file_path": "src/a.py"}) is None and outside(wd, {"path": wd}) is None
+    assert outside(wd, {}) is None and outside(wd, {"pattern": "**/*.py"}) is None
+    for bad in ({"file_path": "/etc/passwd"}, {"file_path": "../secret"}, {"file_path": "~/.ssh/id_rsa"},
+                {"file_path": "link"}, {"path": str(tmp_path)}, {"pattern": "/etc/*"}, {"pattern": "../*"}):
+        assert outside(wd, bad), bad
+
+
+def test_guard_hook_denies_outside_and_allows_inside(tmp_path):
+    import asyncio
+
+    from graphtory.adapters.claude import _guard
+
+    hook = _guard(str(tmp_path))
+    deny = asyncio.run(hook({"tool_input": {"file_path": "/etc/passwd"}}, "id", None))
+    assert deny["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert asyncio.run(hook({"tool_input": {"file_path": "a.py"}}, "id", None)) == {}

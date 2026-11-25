@@ -1,6 +1,7 @@
 import asyncio
 import dataclasses
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -136,6 +137,29 @@ async def run_verify(req: dict) -> dict:
     return {"status": "pass" if ok else "fail", "results": [dataclasses.asdict(r) for r in results]}
 
 
+def approvers() -> dict | None:
+    """name -> token from {home}/approvers.json, or None when gate authentication is off."""
+    try:
+        with open(os.path.join(graphtory_home(), "approvers.json")) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+
+
+def approval_proof(token: str, run_id: str, node: str, decision: str) -> str:
+    return hmac.new(token.encode(), f"{run_id}|{node}|{decision}".encode(), "sha256").hexdigest()
+
+
+@activity.defn(name="verify_approval")
+async def verify_approval(req: dict) -> bool:
+    keys = approvers()
+    if keys is None:  # ponytail: authentication is opt-in; `graphtory approver-add` turns it on
+        return True
+    tok = keys.get(req["user"])
+    return bool(tok) and hmac.compare_digest(
+        approval_proof(tok, req["run_id"], req["node"], req["decision"]), req.get("proof", ""))
+
+
 @activity.defn(name="record_event")
 async def record_event(event: dict) -> None:
     p = Projection(db_path())
@@ -153,4 +177,4 @@ async def notify(msg: dict) -> None:
     log.info(line)
 
 
-ACTIVITIES = [run_node, run_verify, record_event, notify, ensure_worktree]
+ACTIVITIES = [run_node, run_verify, record_event, notify, ensure_worktree, verify_approval]

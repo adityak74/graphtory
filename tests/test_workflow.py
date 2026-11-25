@@ -18,6 +18,7 @@ class Stubs:
         self.script = {k: list(v) for k, v in (script or {}).items()}
         self.notify_fails = notify_fails
         self.seen, self.events, self.notes = [], [], []
+        self.proofs: dict[str, bool] = {}  # user -> does their proof verify (default: yes)
 
     def acts(self):
         @activity.defn(name="run_node")
@@ -35,6 +36,10 @@ class Stubs:
         async def run_verify(req: dict) -> dict:
             return {"status": "pass", "results": []}
 
+        @activity.defn(name="verify_approval")
+        async def verify_approval(req: dict) -> bool:
+            return self.proofs.get(req["user"], True)
+
         @activity.defn(name="record_event")
         async def record_event(ev: dict) -> None:
             self.events.append(ev)
@@ -45,7 +50,7 @@ class Stubs:
             if self.notify_fails:
                 raise ApplicationError("smtp down", non_retryable=True)
 
-        return [run_node, run_verify, record_event, notify]
+        return [run_node, run_verify, verify_approval, record_event, notify]
 
     def types(self):
         return [e["type"] for e in self.events]
@@ -243,3 +248,14 @@ def test_failed_adversarial_review_loops_to_build_not_pr():
         assert stubs.seen.count("build") == 2 and stubs.seen.count("adversarial_review") == 2
         assert stubs.seen.index("pr") > len(stubs.seen) - 1 - stubs.seen[::-1].index("adversarial_review")
     run(body, script={"adversarial_review": ["fail"]})
+
+
+def test_bad_proof_is_ignored_and_gate_stays_open():
+    async def body(h, stubs):
+        stubs.proofs["mallory"] = False
+        await until(h, gate("plan_gate"))
+        await h.signal(TaskWorkflow.approve, args=["plan_gate", "mallory", "forged"])
+        await until(h, lambda s: any(e["type"] == "gate_ignored" and e["data"].get("reason") == "bad proof" for e in stubs.events))
+        assert (await h.query(TaskWorkflow.state))["waiting_gate"] == "plan_gate"
+        assert await approve_all(h) == "pass"
+    run(body)
