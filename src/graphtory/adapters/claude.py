@@ -1,4 +1,5 @@
 import os
+import re
 
 from graphtory.plugins import AgentResult, CapExceeded, parse_verdict
 
@@ -56,6 +57,17 @@ def _guard(workdir: str):
     return hook
 
 
+_SECRET = re.compile(r"TOKEN|KEY|SECRET|PASSW|CREDENTIAL", re.I)
+_LOGIN = re.compile(r"^(ANTHROPIC_|CLAUDE_CODE_)")  # the agent process itself logs in with these
+
+
+def _env() -> dict:
+    """The SDK merges this over the host environment, so a secret is hidden by overriding it with ''."""
+    hidden = {k: "" for k in os.environ if _SECRET.search(k) and not _LOGIN.match(k)}
+    # the login variables stay for the agent process; this flag strips them from the shell commands it runs
+    return {**hidden, "GRAPHTORY_DB": "", "GRAPHTORY_HOME": "", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}
+
+
 def build_options(node, workdir, mcp_url):
     from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
 
@@ -67,7 +79,7 @@ def build_options(node, workdir, mcp_url):
         permission_mode="acceptEdits",
         setting_sources=[],  # don't inherit host user/project settings
         allowed_tools=["Read", "Write", "Edit", "Glob", "Grep", "Bash", "mcp__graphtory"],
-        env={"GRAPHTORY_DB": "", "GRAPHTORY_HOME": ""},
+        env=_env(),
         mcp_servers={"graphtory": {"type": "http", "url": mcp_url}},
         sandbox={"enabled": True, "allowUnsandboxedCommands": False, "autoAllowBashIfSandboxed": True,
                  "filesystem": {"denyRead": [os.path.expanduser("~")], "allowRead": [workdir]}},
