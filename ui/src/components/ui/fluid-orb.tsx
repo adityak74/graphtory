@@ -5,6 +5,8 @@ import { cn } from '@/lib/utils'
 export type FluidOrbProps = React.ComponentProps<'div'> & {
   size?: number
   color?: string
+  /** animation speed multiplier (graphtory addition); changing it does not rebuild the GL context */
+  speed?: number
 }
 
 const VERT = `
@@ -109,11 +111,14 @@ function compile(gl: WebGLRenderingContext, type: number, src: string) {
 const FluidOrb = ({
   size = 240,
   color = '#1A73F2',
+  speed = 1,
   className,
   style,
   ...props
 }: FluidOrbProps) => {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const speedRef = useRef(speed)
+  speedRef.current = speed
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -159,15 +164,18 @@ const FluidOrb = ({
     gl.uniform2f(uResolution, px, px)
 
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    const start = performance.now()
+    let last = performance.now()
+    let t = 0
     let raf = 0
 
     const render = (now: number) => {
-      gl.uniform1f(uTime, reduce ? 0 : (now - start) / 1000)
+      t += ((now - last) / 1000) * speedRef.current
+      last = now
+      gl.uniform1f(uTime, reduce ? 0 : t)
       gl.drawArrays(gl.TRIANGLES, 0, 6)
       if (!reduce) raf = requestAnimationFrame(render)
     }
-    render(start)
+    render(last)
 
     return () => {
       cancelAnimationFrame(raf)

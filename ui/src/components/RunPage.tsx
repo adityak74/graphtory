@@ -5,7 +5,7 @@ import FluidOrb from "@/components/ui/fluid-orb";
 import { EventsTable } from "./EventsTable";
 import { Graph } from "./Graph";
 import { NodePanel } from "./NodePanel";
-import { kindOf, ORB_HEX, StatusBadge } from "./StatusBadge";
+import { kindOf, ORB_HEX, ORB_SPEED, StatusBadge } from "./StatusBadge";
 
 const route = getRouteApi("/runs/$runId");
 
@@ -31,7 +31,7 @@ export function RunPage() {
   return (
     <div className="run-page">
       <div className="head">
-        <FluidOrb size={64} color={ORB_HEX[kindOf(run.status).cls]} aria-hidden className="orb" />
+        <FluidOrb size={72} speed={ORB_SPEED[kindOf(run.status).cls] ?? 1} color={ORB_HEX[kindOf(run.status).cls]} aria-hidden className="orb" />
         <div className="title">
           <h2>{run.plan.title}</h2>
           <div className="meta">
