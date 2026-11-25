@@ -4,7 +4,7 @@
   title: "Graphtory: Task Graphs with Human Gates, Host-Run Verification and Capped Loops for Coding Agents",
   authors: ((name: "Aditya Karnam", email: "", affiliation: "Independent"),),
   abstract: [
-    A coding agent that judges its own completion is a weak judge. Recent systems move that decision out of the model, for example with a second reviewer model @liu2026humanize or version-bound approval receipts @pang2026loop. Graphtory is an open-source runner that combines several of these ideas in one place. A plan is a JSON contract compiled from a Python DSL. A validator refuses plans that can route around build, review or verify. A durable workflow engine (Temporal) executes the plan. Verification runs commands the user chose, on the host, in the run's worktree. Loops are capped, and a cap pauses the run and notifies a human. Human gates, and `resume` and `kill`, carry a per-approver HMAC. We report four case studies with a real model on toy repositories, including a run where verify failed on checks the agent could not read, the graph looped back to build, and verify then passed. Two defects, one in the validator and one in the agent sandbox, surfaced only when we tried to break the system. The evidence is small and anecdotal, and most individual mechanisms have precedent (Section 6). We show no baseline comparison, no benchmark, no Linux sandbox result and no full-application run.
+    A coding agent that judges its own completion is a weak judge. Recent systems move that decision out of the model, for example with a second reviewer model @liu2026humanize or version-bound approval receipts @pang2026loop. Graphtory is an open-source runner that combines several of these ideas in one place. A plan is a JSON contract compiled from a Python DSL. A validator refuses plans that can route around build, review or verify. A durable workflow engine (Temporal) executes the plan. Verification runs commands the user chose, on the host, in the run's worktree. Loops are capped, and a cap pauses the run and notifies a human. Human gates, and `resume` and `kill`, carry a per-approver HMAC. We report four case studies with a real model on toy repositories, including a run where verify failed on checks the agent could not read, the graph looped back to build, and verify then passed. Two further designs, dream mode (idle-time self-improvement) and program nodes (graph nodes written as code), are specified and only partly built. Two defects, one in the validator and one in the agent sandbox, surfaced only when we tried to break the system. The evidence is small and anecdotal, and most individual mechanisms have precedent (Section 6). We show no baseline comparison, no benchmark, no Linux sandbox result and no full-application run.
   ],
   keywords: ("coding agents", "workflow orchestration", "verification", "human-in-the-loop", "durable execution"),
   date: "November 2026",
@@ -19,6 +19,7 @@ Graphtory moves that control flow outside the model. The agent does work inside 
 We do not claim any single mechanism is new. Section 6 lists the closest prior work. This paper offers:
 
 + *One runner that combines* a validated plan contract, user-chosen host-side verification, capped loop-backs that pause for a human, and per-approver HMAC gates that also cover `resume` and `kill`, on a durable workflow engine (Sections 2.1 to 2.7).
++ *Two specified extensions*, dream mode and dynamic graphs with program nodes, with what is and is not built stated for each (Sections 2.8 and 2.9).
 + *Four small case studies* with a real model (Section 4).
 + *Two defect reports*, a validator hole and a sandbox environment leak, each found by trying to break the system (Section 4.3).
 
@@ -77,9 +78,35 @@ For feature work an agent designs the graph in a throwaway clone of the reposito
   caption: [The board on a finished run: the graph with a loop-back from review to build, the selected node's output, and (below the fold) the sortable event table.],
 ) <ui>
 
+== Dream mode <dream>
+
+Dream mode is a design for self-improvement while the system is idle (@dreamfig). It wakes when work is idle, gathers signals from run history (gate decisions, loops and cost, outcomes, review findings), and an offline optimizer proposes changes to notes, prompts, templates and models, and compacts memory. Each proposal is replayed in a sandbox on held-out and rotating tasks against a locked score. A change that touches a judge, for example a scorer or a verify node, goes to a human gate and waits for morning review. Anything else ships versioned with a morning report, is confirmed on live tasks, and is reverted automatically with a notification if it regresses. Judge-class changes are always human-approved, so the optimizer cannot loosen the checks that grade it.
+
+*Built so far:* only the first and last steps. `graphtory dream` reads the run history and prints a report: outcomes, nodes that send work back, first-try verify failures, gate decisions that were ignored, pauses, and proposals. It changes nothing. The optimizer, snapshot replay, regression check and auto-revert are not built, because they need a locked score to judge a change against.
+
+#figure(
+  placement: auto,
+  image("figures/dream.png", width: 100%),
+  caption: [Dream mode as specified. Only the first step (gather signals) and the report are implemented; the optimizer, replay and auto-revert are not.],
+) <dreamfig>
+
+== Dynamic graphs and program nodes <dynamic>
+
+Graphs are already written as code: a planner writes the graph in the Python DSL, it compiles to the JSON plan, the validator checks it, a human approves it, and the runner executes it (@dynfig, top row). That path is built, and Section 2.7 describes the planner.
+
+The specification goes further and lets a node itself be written as code. A *program node* has the agent write a Python program against a typed Graphtory API. A static check validates imports, API use, budget and required events. The program then runs in a sandbox with no network by default, and every call is recorded. Programs that keep passing enter a skills library, and dream mode promotes them into node templates or plugins, which closes the loop (@dynfig, bottom row). The graph can also grow at run time, since the design lets nodes be added through signals while the contract and the locked judge nodes stay fixed.
+
+*Built so far:* the plan path (plan as code, compile, validate, approve, run on Temporal). Program nodes, the static check, the skills library and promotion by dream mode are specified and not built, and nothing in Section 4 exercises them.
+
+#figure(
+  placement: auto,
+  image("figures/dynamic.png", width: 100%),
+  caption: [Dynamically programmed agents as specified. The top row is implemented. The program-node loop (bottom row) is not.],
+) <dynfig>
+
 = Implementation
 
-Graphtory is Python 3.12 with about 1,500 lines of source and 1,600 lines of tests (126 tests). The runner uses the Temporal Python SDK. The board is a React application served by a stdlib HTTP server over the projection. Its one write is approving or rejecting a waiting gate, protected by a host check, an origin check and a body limit. Agents are plugins behind one small contract; a scripted agent is used in tests and a Claude adapter ships. The command line covers `worker`, `mcp`, `ui`, `plan`, `run`, `show`, `approve`, `reject`, `resume`, `kill`, `approver-add` and `dream`. The last is a read-only report over the run history that proposes changes and applies none.
+Graphtory is Python 3.12 with about 1,500 lines of source and 1,600 lines of tests (126 tests). The runner uses the Temporal Python SDK. The board is a React application served by a stdlib HTTP server over the projection. Its one write is approving or rejecting a waiting gate, protected by a host check, an origin check and a body limit. Agents are plugins behind one small contract; a scripted agent is used in tests and a Claude adapter ships. The command line covers `worker`, `mcp`, `ui`, `plan`, `run`, `show`, `approve`, `reject`, `resume`, `kill`, `approver-add` and `dream`. The last is the read-only report described in @dream.
 
 = Evaluation
 
@@ -122,7 +149,8 @@ On a live Temporal server with authentication on, a decision with a forged token
 - *The engine is sequential.* Builds do not run in parallel.
 - *Not shown with a real model:* loop caps with `resume`, three or more builds, and a long run.
 - *Full applications are not demonstrated.* The specification defines the bar (an application built from a one-paragraph brief that passes an acceptance suite the agent never saw, with no human edit between plan approval and merge) and we have not met it.
-- *Dream mode is a report only.* The optimizer, snapshot replay and auto-revert in the design need a locked score to judge a change against and are not built.
+- *Dream mode is a report only* (@dream). The optimizer, snapshot replay and auto-revert need a locked score to judge a change against and are not built.
+- *Program nodes and the skills library are not built* (@dynamic).
 - *Merge precedes verify* in the shipped graph, as noted above.
 - Authentication is opt-in, and with it off a gate's `--user` is honour-system.
 
@@ -151,7 +179,7 @@ Taken together, the mechanisms here have precedent: a second judge, version-boun
 
 = Conclusion and future work
 
-A coding agent is easier to trust when something other than the agent decides it is done. Graphtory's graph, validator, host-side verification and authenticated gates are a small amount of code, and trying to break them found two real defects. The case studies show the loop-back path working with a real model, once forced and once not. They do not show that the approach is better than the alternatives. The next steps are the Linux sandbox run, loop caps and resume against a real model, builds of three or more steps, a full-application run against the bar above, a scoring function for dream mode, and a comparison against an ungraphed agent on a public benchmark.
+A coding agent is easier to trust when something other than the agent decides it is done. Graphtory's graph, validator, host-side verification and authenticated gates are a small amount of code, and trying to break them found two real defects. The case studies show the loop-back path working with a real model, once forced and once not. They do not show that the approach is better than the alternatives. The next steps are the Linux sandbox run, loop caps and resume against a real model, builds of three or more steps, a full-application run against the bar above, the locked score that dream mode needs (@dream), program nodes (@dynamic), and a comparison against an ungraphed agent on a public benchmark.
 
 *Acknowledgements.* The board's visual direction follows the unslop skill @unslop (CC BY 4.0). Event logs of the runs above were not archived in the repository.
 
