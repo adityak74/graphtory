@@ -50,10 +50,17 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("mcp")
     sub.add_parser("kill")
     sub.add_parser("approver-add").add_argument("name")
+    pl = sub.add_parser("plan")
+    pl.add_argument("--repo", required=True)
+    pl.add_argument("--title", required=True)
+    pl.add_argument("--test-cmd", required=True)
+    pl.add_argument("--agent", default="claude", choices=["claude"])
+    pl.add_argument("--out", default="plan.json")
     r = sub.add_parser("run")
     r.add_argument("--repo", required=True)
-    r.add_argument("--title", required=True)
-    r.add_argument("--test-cmd", required=True)
+    r.add_argument("--title")
+    r.add_argument("--test-cmd")
+    r.add_argument("--plan", dest="plan_file", help="run a plan written by `graphtory plan` instead of the bug-fix template")
     r.add_argument("--agent", default="claude", choices=["claude", "fake"])
     r.add_argument("--solo", action="store_true")
     for name in ("show", "resume"):
@@ -148,6 +155,23 @@ def _approver_add(name: str) -> int:
     return 0
 
 
+def _plan(args) -> int:
+    from graphtory.planner import PlanError, make_plan
+
+    try:
+        plan = asyncio.run(make_plan(os.path.abspath(args.repo), args.title, args.test_cmd, args.agent))
+    except PlanError as e:
+        print(e, file=sys.stderr)
+        return 2
+    with open(args.out, "w") as f:
+        f.write(plan.model_dump_json(indent=2))
+    print(f"wrote {args.out}: {len(plan.nodes)} nodes, verify runs only `{args.test_cmd}`")
+    for n in plan.nodes:
+        print(f"  {n.id:<20}{n.kind:<20}-> " + ", ".join(f"{e.dst}[{e.when}]" for e in plan.out_edges(n.id)))
+    print(f"review it, then: graphtory run --repo {args.repo} --plan {args.out}")
+    return 0
+
+
 def _mcp() -> int:
     home = graphtory_home()
     srv = build_server(db_path(), os.path.join(home, "notes"))
@@ -161,12 +185,24 @@ def main(argv: list[str] | None = None, client: Client | None = None) -> int:
         return _mcp()
     if args.cmd == "approver-add":
         return _approver_add(args.name)
+    if args.cmd == "plan":
+        return _plan(args)
     if args.cmd == "run":  # validate before touching Temporal
         keys = approvers()
         if keys is not None and _user() not in keys:
             print(f"gate authentication is on and {_user()!r} is not an approver (graphtory approver-add)", file=sys.stderr)
             return 2
-        plan = args.plan = bugfix_plan(uuid.uuid4().hex[:8], args.title, args.test_cmd, args.agent)
+        if args.plan_file:
+            try:
+                plan = args.plan = Plan.model_validate_json(open(args.plan_file).read())
+            except (OSError, ValueError) as e:
+                print(f"cannot load plan: {e}", file=sys.stderr)
+                return 2
+        elif args.title and args.test_cmd:
+            plan = args.plan = bugfix_plan(uuid.uuid4().hex[:8], args.title, args.test_cmd, args.agent)
+        else:
+            print("give --plan FILE, or --title and --test-cmd", file=sys.stderr)
+            return 2
         errs = validate(plan)
         if errs:
             print("\n".join(errs), file=sys.stderr)
