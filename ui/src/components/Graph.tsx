@@ -2,13 +2,14 @@ import type { RunView } from "../api";
 import { layout, NODE_H, NODE_W } from "../layout";
 import { kindOf } from "./StatusBadge";
 
-export function Graph({ run, selected, onSelect }: { run: RunView; selected?: string; onSelect: (id: string) => void }) {
+/** Without onSelect it is a static thumbnail (the dashboard card around it is the link). */
+export function Graph({ run, selected, onSelect }: { run: RunView; selected?: string; onSelect?: (id: string) => void }) {
   const { nodes, edges } = run.plan;
   const l = layout(nodes, edges);
   const forward = edges.filter((e) => e.max_loops == null && l.pos[e.src] && l.pos[e.dst]);
 
   return (
-    <svg className="graph" viewBox={`0 0 ${l.width} ${l.height}`} width={l.width} role="group" aria-label="Task graph">
+    <svg className={onSelect ? "graph" : "graph mini"} viewBox={`0 0 ${l.width} ${l.height}`} width={onSelect ? l.width : undefined} role={onSelect ? "group" : "img"} aria-label={onSelect ? "Task graph" : `${run.plan.title} graph`}>
       {forward.map((e) => {
         const a = l.pos[e.src];
         const b = l.pos[e.dst];
@@ -43,17 +44,19 @@ export function Graph({ run, selected, onSelect }: { run: RunView; selected?: st
         const p = l.pos[n.id];
         const state = run.states[n.id] ?? "pending";
         const { cls, label } = kindOf(state);
-        const go = () => onSelect(n.id);
+        const go = () => onSelect?.(n.id);
         return (
           <g
             key={n.id}
             className={`gnode ${cls}${selected === n.id ? " sel" : ""}`}
-            role="button"
-            tabIndex={0}
-            aria-pressed={selected === n.id}
-            aria-label={`${n.id}, ${label}`}
-            onClick={go}
-            onKeyDown={(ev) => (ev.key === "Enter" || ev.key === " ") && (ev.preventDefault(), go())}
+            {...(onSelect && {
+              role: "button",
+              tabIndex: 0,
+              "aria-pressed": selected === n.id,
+              "aria-label": `${n.id}, ${label}`,
+              onClick: go,
+              onKeyDown: (ev: React.KeyboardEvent) => (ev.key === "Enter" || ev.key === " ") && (ev.preventDefault(), go()),
+            })}
           >
             <rect x={p.x} y={p.y} width={NODE_W} height={NODE_H} rx={9} />
             <text className="nid" x={p.x + 12} y={p.y + 19}>

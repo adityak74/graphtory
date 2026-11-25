@@ -37,3 +37,24 @@ export const runQuery = (id: string) =>
     queryFn: () => get<RunView>(`/api/runs/${encodeURIComponent(id)}`),
     refetchInterval: (q) => (q.state.data && FINISHED.has(q.state.data.status) ? false : POLL_MS),
   });
+
+export const configQuery = queryOptions({ queryKey: ["config"], queryFn: () => get<{ auth: boolean }>("/api/config"), staleTime: Infinity });
+
+/** HMAC-SHA256(token, run|node|decision) as hex: the same proof `graphtory approve` sends. The token never leaves the browser. */
+export async function approvalProof(token: string, runId: string, node: string, decision: "approved" | "rejected") {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(token), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(`${runId}|${node}|${decision}`));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export type Decision = { decision: "approve" | "reject"; user: string; proof: string; reason: string };
+
+export async function decide(runId: string, node: string, body: Decision) {
+  const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/gates/${encodeURIComponent(node)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(((await res.json().catch(() => null)) as { error?: string } | null)?.error ?? `HTTP ${res.status}`);
+}

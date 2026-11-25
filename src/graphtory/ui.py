@@ -1,5 +1,7 @@
-"""Read-only board over the SQLite projection: `graphtory ui`. It cannot change a run."""
+"""Board over the SQLite projection: `graphtory ui`. Reads only, except one write: approve or reject a waiting gate."""
+import asyncio
 import json
+import os
 import mimetypes
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -7,10 +9,24 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from graphtory.projection import Projection
+from graphtory.runner.activities import approvers
 
 DIST = (Path(__file__).parent / "ui_dist").resolve()  # the built React board: `cd ui && npm ci && npm run build`
 _RUN = re.compile(r"^/api/runs/([A-Za-z0-9_.-]+)$")
+_GATE = re.compile(r"^/api/runs/([A-Za-z0-9_.-]+)/gates/([A-Za-z0-9_.-]+)$")
+_USER = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_PROOF = re.compile(r"^[0-9a-f]{0,64}$")
 CLIP = 4000
+MAX_BODY = 4096
+
+
+def _temporal_signal(run_id: str, name: str, args: list) -> None:
+    from temporalio.client import Client
+
+    async def go():
+        c = await Client.connect(os.environ.get("TEMPORAL_ADDRESS", "localhost:7233"))
+        await c.get_workflow_handle(run_id).signal(name, args=args)
+    asyncio.run(go())
 
 
 def run_view(p: Projection, run_id: str) -> dict | None:
@@ -26,7 +42,7 @@ def run_view(p: Projection, run_id: str) -> dict | None:
             "events": events, "status": next(r["status"] for r in p.runs() if r["run_id"] == run_id)}
 
 
-def make_server(db_path: str, port: int = 7802) -> ThreadingHTTPServer:
+def make_server(db_path: str, port: int = 7802, signal=_temporal_signal) -> ThreadingHTTPServer:
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -50,13 +66,59 @@ def make_server(db_path: str, port: int = 7802) -> ThreadingHTTPServer:
                 return self._send(503, b'{"error":"board not built: cd ui && npm ci && npm run build"}')
             self._send(200, f.read_bytes(), mimetypes.guess_type(f.name)[0] or "application/octet-stream")
 
-        def do_GET(self):
+        def _host_ok(self):
             # a browser tab on another site can reach 127.0.0.1 by DNS rebinding; only answer to our own name
-            if self.headers.get("Host", "").split(":")[0] not in ("127.0.0.1", "localhost"):
+            return self.headers.get("Host", "").split(":")[0] in ("127.0.0.1", "localhost")
+
+        def do_POST(self):
+            """The board's one write: approve or reject a gate that is waiting. The workflow still checks the proof."""
+            if not self._host_ok():
+                return self._send(403, b'{"error":"bad host"}')
+            m = _GATE.match(urlsplit(self.path).path)
+            if not m:
+                return self._send(404, b'{"error":"not found"}')
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > MAX_BODY:
+                self.close_connection = True
+                return self._send(413, b'{"error":"too large"}')
+            raw = self.rfile.read(n)  # read before any refusal so the client is not reset mid-send
+            # CSRF: a cross-site form cannot send JSON, and a cross-site fetch sends a foreign Origin
+            if self.headers.get("Origin") != f"http://{self.headers.get('Host')}":
+                return self._send(403, b'{"error":"bad origin"}')
+            if not self.headers.get("Content-Type", "").startswith("application/json"):
+                return self._send(415, b'{"error":"json only"}')
+            try:
+                body = json.loads(raw)
+                decision, user, proof, reason = body["decision"], body["user"], body.get("proof", ""), body.get("reason", "")
+                ok = (decision in ("approve", "reject") and isinstance(user, str) and _USER.match(user)
+                      and isinstance(proof, str) and _PROOF.match(proof) and isinstance(reason, str) and len(reason) <= 500)
+            except (ValueError, KeyError, TypeError):
+                ok = False
+            if not ok:
+                return self._send(400, b'{"error":"bad request"}')
+            run_id, node = m.groups()
+            p = Projection(db_path)
+            try:
+                if p.run_started(run_id) is None:
+                    return self._send(404, b'{"error":"not found"}')
+                if p.node_states(run_id).get(node) != "waiting":
+                    return self._send(409, b'{"error":"that gate is not waiting"}')
+            finally:
+                p.close()
+            try:
+                signal(run_id, decision, [node, user, proof] if decision == "approve" else [node, user, reason, proof])
+            except Exception:
+                return self._send(502, b'{"error":"could not reach Temporal"}')
+            self._send(202, b'{"sent":true}')  # the outcome (or "gate_ignored") shows up in the event timeline
+
+        def do_GET(self):
+            if not self._host_ok():
                 return self._send(403, b'{"error":"bad host"}')
             path = urlsplit(self.path).path
             if not path.startswith("/api/"):
                 return self._static(path)
+            if path == "/api/config":
+                return self._send(200, json.dumps({"auth": approvers() is not None}).encode())
             p = Projection(db_path)
             try:
                 if path == "/api/runs":

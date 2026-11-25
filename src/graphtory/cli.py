@@ -178,7 +178,7 @@ def _ui(port: int) -> int:
     from graphtory.ui import make_server
 
     srv = make_server(db_path(), port)
-    print(f"graphtory board on http://127.0.0.1:{port} (read-only, reads {db_path()})")
+    print(f"graphtory board on http://127.0.0.1:{port} (reads {db_path()}; approves waiting gates via Temporal)")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

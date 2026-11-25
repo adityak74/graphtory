@@ -43,16 +43,18 @@ Task → Proposal → Context → Plan (as code) → Validate → ✋ Approve pl
 | `runner.workflow` | The Temporal workflow: gates, loop caps, pause and resume, runtime `add_node`, kill |
 | `runner.activities` | All I/O: agent calls with an idempotent cache, a git worktree sandbox per run, verification |
 | `projection` | A rebuildable SQLite projection of workflow events (the UI reads this) |
-| `ui` | A read-only React board (TanStack Query, Router, Table) over the projection: the graph with live node states, loop-backs, outputs and a sortable, filterable event table |
+| `ui` | A React board (TanStack Query, Router, Table) over the projection: a live dashboard of every run's graph, per-run node states, loop-backs, outputs, a sortable event table, and approve/reject for waiting gates |
 | `mcp_server` | Shared run state and per-agent notes, over MCP |
 | `adapters` | Agent plugins (`claude`, plus a scripted `fake` for tests) |
 | `cli` | `graphtory worker / mcp / ui / plan / run / show / approve / reject / resume / kill / approver-add` |
 
 ### The board
 
+![The dashboard: three runs live, each with its own graph](docs/assets/dashboard.png)
+
 ![The Graphtory board showing a finished run with a review failure and a loop back to build](docs/assets/ui.png)
 
-<sub>`graphtory ui` on the real forced-review-fail run: the review failed once, the run looped back to `build`, then merged and verified. Click a node for its latest output; `?node=review` in the URL deep-links a selection. It cannot change a run. The built app is committed under `src/graphtory/ui_dist`; to change it, `cd ui && npm ci && npm run dev` (proxies `/api` to `graphtory ui`), then `npm run build`. The status orb is from [Rare UI](https://rareui.com).</sub>
+<sub>`/` is a live dashboard of every run (live ones first); a run opens to its graph, where `?node=review` deep-links a selection. A waiting gate shows Approve and Reject. With gate authentication on, the browser computes the HMAC proof itself and the token never reaches the server. The screenshot is the real forced-review-fail run: the review failed once, the run looped back to `build`, then merged and verified. The built app is committed under `src/graphtory/ui_dist`; to change it, `cd ui && npm ci && npm run dev` (proxies `/api` to `graphtory ui`), then `npm run build`. The status orb is from [Rare UI](https://rareui.com).</sub>
 
 ## Quickstart
 
@@ -66,7 +68,7 @@ uv run pytest -q                              # the whole suite, no services nee
 temporal server start-dev                     # Temporal on localhost:7233
 uv run graphtory worker                       # workflows + activities
 uv run graphtory mcp                          # MCP server on 127.0.0.1:7801
-uv run graphtory ui                           # read-only board on http://127.0.0.1:7802
+uv run graphtory ui                           # live board on http://127.0.0.1:7802
 
 uv run graphtory run --repo PATH --title "fix the failing test" \
     --test-cmd "pytest -q" --agent claude --solo
@@ -89,7 +91,7 @@ For feature work, `graphtory plan` has an agent design the graph in a throwaway 
 
 ## Status
 
-**v0.1, early.** The bug-fix flow runs end to end against real activities, and the workflow, projection, activities and CLI are covered by 85 tests. It has also passed with real Claude on toy repos, including a forced review failure: the build re-ran with the reviewer's feedback and the run still merged and verified. Each run used a live dev server and the versioned worker, with gates approved by hand. Not yet proven: a bug hard enough to fail without being forced, loop caps and `resume` against a real model, and a long run. Feature work has started (`graphtory plan`); a read-only board ships (`graphtory ui`); gates are still approved from the CLI. Full apps and dream mode are next. See [SPEC.md](SPEC.md) for the design and the open gaps.
+**v0.1, early.** The bug-fix flow runs end to end against real activities, and the workflow, projection, activities and CLI are covered by 85 tests. It has also passed with real Claude on toy repos, including a forced review failure: the build re-ran with the reviewer's feedback and the run still merged and verified. Each run used a live dev server and the versioned worker, with gates approved by hand. Not yet proven: a bug hard enough to fail without being forced, loop caps and `resume` against a real model, and a long run. Feature work has started (`graphtory plan`); a board ships (`graphtory ui`): a live dashboard, and gates can be approved from it or the CLI. Full apps and dream mode are next. See [SPEC.md](SPEC.md) for the design and the open gaps.
 
 ## Known limits
 
@@ -97,7 +99,7 @@ For feature work, `graphtory plan` has an agent design the graph in a throwaway 
 - The Claude adapter runs Bash inside the SDK sandbox (writes only to the worktree, no network, no host reads) and denies the file tools outside the worktree. Checked with a 10-route escape drill on macOS; not tested on Linux. Other adapters bring their own isolation.
 - `git add -A` commits whatever the agent writes to the worktree branch.
 - `kill` stops workflows at the next node boundary (stop the worker to hard-stop) but revokes creds immediately.
-- The local MCP server (127.0.0.1:7801) and the board (127.0.0.1:7802) are unauthenticated. The board is read-only and refuses any `Host` other than localhost, but anything that outputs say is shown to whoever can reach it.
+- The local MCP server (127.0.0.1:7801) and the board (127.0.0.1:7802) have no login. The board refuses any `Host` or `Origin` other than itself and its only write is approving or rejecting a waiting gate, which the workflow still checks (requester, and the HMAC proof when gate authentication is on). With it off, `--user` is honour-system on the board just as on the CLI. Anything that outputs say is shown to whoever can reach it.
 - The projection is auxiliary; Temporal is authoritative.
 
 ## Contributing
