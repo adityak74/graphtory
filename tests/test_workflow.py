@@ -179,11 +179,11 @@ def test_add_node_runs_it():
     async def body(h, stubs):
         await until(h, gate("plan_gate"))
         node = Node(id="lint", kind="custom", prompt="lint it").model_dump_json()
-        await h.signal(TaskWorkflow.add_node, args=[node, "review"])
+        await h.signal(TaskWorkflow.add_node, args=[node, "build"])
         await until(h, lambda s: "node_added" in stubs.types())
         assert await approve_all(h) == "pass"
         i = stubs.seen.index("lint")
-        assert stubs.seen[i - 1] == "review" and stubs.seen[i + 1] == "adversarial_review"
+        assert stubs.seen[i - 1] == "build" and stubs.seen[i + 1] == "review"
     run(body)
 
 
@@ -219,18 +219,27 @@ def test_cap_exceeded_pauses_and_resumes():
     run(body, script={"proposal": ["cap"]})
 
 
-def test_reject_plan_gate_fails():
+def test_reject_plan_gate_returns_to_proposal():
     async def body(h, stubs):
         await until(h, gate("plan_gate"))
         await h.signal(TaskWorkflow.reject, args=["plan_gate", "bob", "nope"])
-        assert await h.result() == "fail"
-        assert "build" not in stubs.seen
+        await until(h, lambda s: waits(stubs, "plan_gate") == 2)
+        assert stubs.seen.count("proposal") == 2 and "build" not in stubs.seen
+        assert await approve_all(h) == "pass"
     run(body)
 
 
-def test_failed_merge_ends_run_without_verify():
+def test_failed_review_loops_to_build_not_forward():
     async def body(h, stubs):
-        assert await approve_all(h) == "fail"
-        assert "verify" not in stubs.seen
-        assert stubs.events[-1]["data"]["status"] == "fail"
-    run(body, script={"merge": ["fail"]})
+        assert await approve_all(h) == "pass"
+        assert stubs.seen.count("build") == 2 and stubs.seen.count("review") == 2
+        assert stubs.seen.index("adversarial_review") > len(stubs.seen) - 1 - stubs.seen[::-1].index("review")
+    run(body, script={"review": ["fail"]})
+
+
+def test_failed_adversarial_review_loops_to_build_not_pr():
+    async def body(h, stubs):
+        assert await approve_all(h) == "pass"
+        assert stubs.seen.count("build") == 2 and stubs.seen.count("adversarial_review") == 2
+        assert stubs.seen.index("pr") > len(stubs.seen) - 1 - stubs.seen[::-1].index("adversarial_review")
+    run(body, script={"adversarial_review": ["fail"]})

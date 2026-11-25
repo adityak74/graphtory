@@ -19,11 +19,17 @@ def bugfix_plan(task_id: str, title: str, test_cmd: str, agent: str = "claude") 
     g.node("verify", "verify", agent=agent, judge=True, locked=True,
            prompt=f"Verify the fix for: {title}. Run the test suite and judge the results.",
            signals=[Signal(id="tests", description="test suite passes", command=test_cmd)])
-    for a, b in [("proposal", "context"), ("context", "plan_gate"), ("plan_gate", "build"), ("build", "review"),
-                 ("review", "adversarial_review"), ("adversarial_review", "pr"), ("pr", "team_review"),
+    for a, b in [("proposal", "context"), ("context", "plan_gate"), ("build", "review"), ("pr", "team_review"),
                  ("merge_gate", "merge")]:
         g.edge(a, b)
     g.edge("merge", "verify", "pass")  # a failed merge must end the run, never reach verify
+    # a failed verdict or a rejected plan must loop back (capped), never ride an `always` edge to PASS
+    g.edge("plan_gate", "build", "approved")
+    g.edge("plan_gate", "proposal", "rejected", 3)
+    g.edge("review", "adversarial_review", "pass")
+    g.edge("review", "build", "fail", 2)
+    g.edge("adversarial_review", "pr", "pass")
+    g.edge("adversarial_review", "build", "fail", 2)
     g.edge("team_review", "build", "rejected", 3)
     g.edge("team_review", "merge_gate", "approved")
     g.edge("verify", "build", "fail", 2)
