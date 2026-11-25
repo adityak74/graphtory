@@ -29,3 +29,10 @@ def test_prompts():
 def test_failed_merge_cannot_reach_verify():
     e = next(e for e in bugfix_plan("t", "fix x", "pytest").edges if (e.src, e.dst) == ("merge", "verify"))
     assert e.when == "pass"
+
+
+def test_judges_and_gates_never_ride_always_edges():
+    # every gate and every VERDICT node must route on its status, or a fail/reject reaches PASS
+    edges = bugfix_plan("t", "fix x", "pytest").edges
+    for n in ("plan_gate", "review", "adversarial_review", "merge", "verify"):
+        assert all(e.when != "always" for e in edges if e.src == n), n

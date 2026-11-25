@@ -15,7 +15,7 @@ def validate(plan: Plan) -> list[str]:
         errs.append("need at least one review and one verify node")
     if any(n.kind == "verify" and not (n.judge and n.locked and n.signals) for n in plan.nodes):
         errs.append("verify nodes must be judge, locked, and have signals")
-    targets = {e.dst for e in plan.edges}
+    targets = {e.dst for e in plan.edges if e.max_loops is None}  # loop-back edges don't make a node a non-entry
     if len([i for i in set(ids) if i not in targets]) != 1:
         errs.append("need exactly one entry node")
     if not plan.nodes:
