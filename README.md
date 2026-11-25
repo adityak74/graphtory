@@ -68,7 +68,7 @@ uv run graphtory approve RUN_ID plan_gate --user bob
 
 - Use `--agent fake` to walk the whole graph without calling a model.
 - The worker and MCP server must share the same `GRAPHTORY_HOME` / `GRAPHTORY_DB` (default `~/.graphtory`, `shared.db`), or agents will see an empty projection.
-- The worker is versioned (deployment `graphtory`, build id = package version). On a fresh namespace, set that version as current before workflows run, for example `temporal worker deployment set-current-version --deployment-name graphtory --build-id <version>`. Not verified: check it against `temporal worker deployment --help`.
+- The worker is versioned (deployment `graphtory`, build id = package version). On a fresh namespace, set that version as current before workflows run, for example `temporal worker deployment set-current-version --deployment-name graphtory --build-id <version> --yes`. Verified against Temporal CLI 1.10.
 
 ## Writing a plan
 

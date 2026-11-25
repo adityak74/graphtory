@@ -57,6 +57,10 @@ def _ensure_worktree(repo: str, run_id: str) -> str:
     return path
 
 
+# build artefacts are never the agent's work; keeping them out of commits stops them blocking the merge
+_JUNK = ("**/__pycache__/**", "**/*.pyc", "**/.pytest_cache/**", "**/node_modules/**", "**/.venv/**", ".graphtory/**")
+
+
 def _commit(wt: str, node_id: str) -> str | None:
     """Return None on success/no-op, else the error text."""
     st = _git("status", "--porcelain", cwd=wt)
@@ -64,11 +68,16 @@ def _commit(wt: str, node_id: str) -> str | None:
         return st.stderr.strip() or "git status failed"
     if not st.stdout.strip():
         return None
-    for args in (["add", "-A"],
+    for args in (["add", "-A", "--", ".", *(f":(exclude,glob){j}" for j in _JUNK)],
+                 ["diff", "--cached", "--quiet"],  # only junk changed -> nothing to commit
                  ["-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", f"graphtory: {node_id}"]):
         r = _git(*args, cwd=wt)
+        if args[0] == "diff":
+            if r.returncode == 0:
+                return None
+            continue
         if r.returncode:
-            log.warning("git %s failed for %s: %s", args[-1], node_id, r.stderr)
+            log.warning("git %s failed for %s: %s", args[0], node_id, r.stderr)
             return (r.stderr + r.stdout)[-4000:] or "git failed"
     return None
 

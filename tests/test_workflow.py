@@ -226,3 +226,11 @@ def test_reject_plan_gate_fails():
         assert await h.result() == "fail"
         assert "build" not in stubs.seen
     run(body)
+
+
+def test_failed_merge_ends_run_without_verify():
+    async def body(h, stubs):
+        assert await approve_all(h) == "fail"
+        assert "verify" not in stubs.seen
+        assert stubs.events[-1]["data"]["status"] == "fail"
+    run(body, script={"merge": ["fail"]})
