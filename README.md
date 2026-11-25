@@ -78,6 +78,7 @@ uv run graphtory run --repo PATH --title "fix the failing test" \
     --test-cmd "pytest -q" --agent claude --solo
 uv run graphtory plan --repo PATH --title "add feature X" --test-cmd "pytest -q" --out plan.json   # an agent designs the graph
 uv run graphtory run --repo PATH --plan plan.json --solo                                              # run the plan you reviewed
+uv run graphtory run --repo PATH --prompt "add feature X; it must ..." --test-cmd "pytest -q"           # free-text task: plan it and start (use - to read stdin)
 uv run graphtory show RUN_ID                  # state, plan, PASS signals
 uv run graphtory approve RUN_ID plan_gate --user bob
 uv run graphtory approver-add bob            # optional: require a per-approver token on gates, resume and kill

@@ -52,7 +52,7 @@ def tighten(plan: Plan, test_cmd: str, agent: str) -> Plan:
     return plan
 
 
-async def make_plan(repo: str, title: str, test_cmd: str, agent: str = "claude", tries: int = 3) -> Plan:
+async def make_plan(repo: str, title: str, test_cmd: str, agent: str = "claude", tries: int = 3, task: str | None = None) -> Plan:
     example = bugfix_plan("example", "<the task>", test_cmd, agent)
     shape = json.dumps({"nodes": [n.model_dump(exclude={"signals", "agent", "judge", "locked", "model", "provider"}) for n in example.nodes],
                         "edges": [e.model_dump() for e in example.edges]}, indent=1)
@@ -62,7 +62,7 @@ async def make_plan(repo: str, title: str, test_cmd: str, agent: str = "claude",
     errors = ""
     try:
         for _ in range(tries):
-            prompt = f"{RULES}\n\nExample (the bug-fix graph):\n{shape}\n\nTask: {title}\n"
+            prompt = f"{RULES}\n\nExample (the bug-fix graph):\n{shape}\n\nTask: {task or title}\n"
             if errors:
                 prompt += f"\nYour previous reply was rejected: {errors}\nFix that and reply with the JSON only.\n"
             res = await load_adapter(agent).run(Node(id="planner", kind="proposal", agent=agent), prompt, work, "http://127.0.0.1:1/mcp")

@@ -98,3 +98,23 @@ def test_run_rejects_a_broken_plan_file_and_missing_inputs(tmp_path, capsys):
     assert cli.main(["run", "--repo", ".", "--plan", str(bad)]) == 2
     assert cli.main(["run", "--repo", "."]) == 2
     assert "give --plan FILE" in capsys.readouterr().err
+
+
+def test_run_takes_a_prompt_plans_from_it_and_starts(monkeypatch, repo, capsys):
+    import io
+    ad = Scripted([good()])
+    monkeypatch.setattr(P, "load_adapter", lambda name: ad)
+    started = []
+
+    async def fake_amain(args, client):
+        started.append(args.plan)
+        return 0
+
+    monkeypatch.setattr(cli, "_amain", fake_amain)
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO("Add multiply\nIt must handle negatives and zero.\n"))
+    assert cli.main(["run", "--repo", repo, "--prompt", "-", "--test-cmd", "pytest -q"]) == 0
+    plan = started[0]
+    assert plan.title == "Add multiply"  # first line only
+    assert "It must handle negatives and zero." in ad.prompts[0]  # the whole prompt reaches the planner
+    assert [n.signals[0].command for n in plan.nodes if n.kind == "verify"] == ["pytest -q"]  # still the user's command
+    assert cli.main(["run", "--repo", repo, "--prompt", "  ", "--test-cmd", "pytest -q"]) == 2
