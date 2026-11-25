@@ -15,7 +15,7 @@ function CopyCommand({ text }: { text: string }) {
         aria-label="Copy command"
         onClick={() => navigator.clipboard?.writeText(text).then(() => (setDone(true), setTimeout(() => setDone(false), 1500)))}
       >
-        {done ? <Check size={14} /> : <Copy size={14} />}
+        {done ? <Check size={16} strokeWidth={1.5} /> : <Copy size={16} strokeWidth={1.5} />}
       </button>
     </div>
   );
@@ -59,18 +59,18 @@ function GateActions({ runId, node }: { runId: string; node: string }) {
         </label>
       )}
       <label>
-        Reason (for reject)
+        Reason if rejecting
         <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} />
       </label>
       <div className="actions">
-        <button type="button" className="btn ok" disabled={!ready || send.isPending} onClick={() => send.mutate("approve")}>
+        <button type="button" className="btn primary" disabled={!ready || send.isPending} onClick={() => send.mutate("approve")}>
           Approve
         </button>
-        <button type="button" className="btn bad" disabled={!ready || send.isPending} onClick={() => send.mutate("reject")}>
+        <button type="button" className="btn" disabled={!ready || send.isPending} onClick={() => send.mutate("reject")}>
           Reject
         </button>
       </div>
-      {send.isSuccess && <p className="dim">Sent. The result shows in Events; a bad proof or your own request appears as <code>gate_ignored</code>.</p>}
+      {send.isSuccess && <p className="dim">Sent. The result shows in Events; a bad proof or your own request appears as <code>gate_ignored</code></p>}
       {send.isError && <p className="err" role="alert">{send.error.message}</p>}
     </form>
   );
@@ -81,22 +81,22 @@ export function NodePanel({ run, nodeId }: { run: RunView; nodeId?: string }) {
   if (!node) {
     return (
       <section className="card">
-        <h3>Node</h3>
-        <p className="dim">Select a node in the graph to see its latest output.</p>
+        <h2>Node</h2>
+        <p className="dim">Select a node in the graph to see its latest output</p>
       </section>
     );
   }
   const state = run.states[node.id] ?? "pending";
   return (
-    <section className="card" aria-live="polite">
-      <h3>{node.id}</h3>
+    <section className="card node" aria-live="polite">
+      <h2>{node.id}</h2>
       <div className="meta">
         <StatusBadge state={state} />
         <span className="dim">{node.kind}</span>
       </div>
       {state === "waiting" && (
         <>
-          <p className="dim">Waiting for a human.</p>
+          <p className="dim">Waiting for approval</p>
           <GateActions runId={run.run_id} node={node.id} />
           <details>
             <summary>Or from a terminal</summary>
@@ -106,14 +106,14 @@ export function NodePanel({ run, nodeId }: { run: RunView; nodeId?: string }) {
       )}
       {node.signals.length > 0 && (
         <>
-          <p className="dim">PASS signal (runs on the host, not in the agent):</p>
+          <h3>Pass signal, runs on the host and not in the agent</h3>
           {node.signals.map((s) => (
             <CopyCommand key={s.id} text={s.command} />
           ))}
         </>
       )}
-      <h4>Latest output</h4>
-      <pre>{run.outputs[node.id] ?? "(no output yet)"}</pre>
+      <h3>Latest output</h3>
+      <pre className="out">{run.outputs[node.id] ?? "No output yet"}</pre>
       {node.prompt && (
         <details>
           <summary>Prompt</summary>

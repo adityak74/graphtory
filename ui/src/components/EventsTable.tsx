@@ -53,18 +53,19 @@ export function EventsTable({ events }: { events: RunEvent[] }) {
   });
 
   return (
-    <section className="card events">
+    <section className="card">
       <div className="row">
-        <h3>Events</h3>
+        <h2>Events</h2>
         <input
+          className="filter"
           type="search"
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
-          placeholder="Filter by node, event or status"
+          placeholder="Filter"
           aria-label="Filter events"
         />
       </div>
-      <div className="scroll">
+      <div className="scroll" style={{ maxHeight: 420 }}>
         <table>
           <thead>
             {table.getHeaderGroups().map((g) => (
@@ -72,11 +73,11 @@ export function EventsTable({ events }: { events: RunEvent[] }) {
                 {g.headers.map((h) => {
                   const sorted = h.column.getIsSorted();
                   return (
-                    <th key={h.id} aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : undefined}>
+                    <th key={h.id} className={h.column.id === "seq" ? "n" : undefined} aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : undefined}>
                       {h.column.getCanSort() ? (
                         <button type="button" className="th" onClick={h.column.getToggleSortingHandler()}>
                           <table.FlexRender header={h} />
-                          {sorted === "asc" ? <ArrowUp size={12} /> : sorted === "desc" ? <ArrowDown size={12} /> : <ArrowUpDown size={12} className="faint" />}
+                          {sorted === "asc" ? <ArrowUp size={12} strokeWidth={1.5} /> : sorted === "desc" ? <ArrowDown size={12} strokeWidth={1.5} /> : <ArrowUpDown size={12} strokeWidth={1.5} className="faint" />}
                         </button>
                       ) : (
                         <table.FlexRender header={h} />
@@ -91,7 +92,7 @@ export function EventsTable({ events }: { events: RunEvent[] }) {
             {table.getRowModel().rows.map((row) => (
               <tr key={row.id}>
                 {row.getAllCells().map((cell) => (
-                  <td key={cell.id}>
+                  <td key={cell.id} className={cell.column.id === "seq" ? "n" : cell.column.id === "type" ? "t" : undefined}>
                     <table.FlexRender cell={cell} />
                   </td>
                 ))}
@@ -99,7 +100,7 @@ export function EventsTable({ events }: { events: RunEvent[] }) {
             ))}
           </tbody>
         </table>
-        {table.getRowModel().rows.length === 0 && <p className="dim pad">No events match.</p>}
+        {table.getRowModel().rows.length === 0 && <p className="dim" style={{ padding: 16 }}>No events match</p>}
       </div>
     </section>
   );
