@@ -76,7 +76,7 @@ Plans are code, so they diff, review and test like code. The bug-fix template is
 
 ## Status
 
-**v0.1, early.** The bug-fix flow runs end to end against real activities, and the workflow, projection, activities and CLI are covered by 85 tests. It has also passed once with real Claude on a toy repo (one bug, three gates approved by hand, merged and verified on a live dev server with the versioned worker). Not yet proven: a harder bug that exercises the review loop, and a long real-model run. Feature work and full apps are the next milestones, then the UI and dream mode. See [SPEC.md](SPEC.md) for the design and the open gaps.
+**v0.1, early.** The bug-fix flow runs end to end against real activities, and the workflow, projection, activities and CLI are covered by 85 tests. It has also passed with real Claude on toy repos, including a forced review failure: the build re-ran with the reviewer's feedback and the run still merged and verified. Each run used a live dev server and the versioned worker, with gates approved by hand. Not yet proven: a bug hard enough to fail without being forced, loop caps and `resume` against a real model, and a long run. Feature work and full apps are the next milestones, then the UI and dream mode. See [SPEC.md](SPEC.md) for the design and the open gaps.
 
 ## Known limits
 

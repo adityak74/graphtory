@@ -112,7 +112,7 @@ async def run_node(req: dict) -> dict:
         wt = await ensure_worktree(repo, run_id)
         try:
             header = (f"Graphtory run_id={run_id} node_id={node.id}. "
-                      "Use the graphtory MCP tools (get_run_state) for prior outputs.\n\n")
+                      f"Use the graphtory MCP tools for prior outputs: call get_run_state with run_id=\"{run_id}\".\n\n")
             res = await load_adapter(node.agent).run(node, header + node.prompt, wt, req["mcp_url"])
         except CapExceeded as e:
             raise ApplicationError(str(e) or "cap exceeded", type="CapExceeded", non_retryable=True) from e
