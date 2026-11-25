@@ -43,3 +43,12 @@ def test_run_is_refused_for_a_requester_who_is_not_an_approver(tmp_path, monkeyp
     monkeypatch.setattr(cli, "_user", lambda: "mallory")
     assert cli.main(["run", "--repo", ".", "--title", "x", "--test-cmd", "pytest", "--agent", "fake"]) == 2
     assert "not an approver" in capsys.readouterr().err
+
+
+def test_kill_and_resume_proofs_are_per_run_and_per_action(tmp_path, monkeypatch):
+    monkeypatch.setenv("GRAPHTORY_HOME", str(tmp_path))
+    (tmp_path / "approvers.json").write_text(json.dumps({"bob": "tok-bob"}))
+    kill = cli._proof("bob", "r1", "-", "kill")
+    assert check("bob", kill, node="-", decision="kill")
+    assert not check("bob", kill, node="-", decision="resume")          # a kill proof cannot resume
+    assert not check("bob", cli._proof("bob", "r2", "-", "kill"), node="-", decision="kill")  # nor kill another run

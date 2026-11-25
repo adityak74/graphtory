@@ -84,7 +84,7 @@ class _Handle:
     def __init__(self, log, wid, fail):
         self.log, self.wid, self.fail = log, wid, fail
 
-    async def signal(self, name):
+    async def signal(self, name, args=()):
         if self.fail:
             raise RuntimeError("gone")
         self.log.append((self.wid, name))
