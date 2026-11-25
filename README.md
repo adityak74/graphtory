@@ -43,7 +43,7 @@ Task → Proposal → Context → Plan (as code) → Validate → ✋ Approve pl
 | `runner.workflow` | The Temporal workflow: gates, loop caps, pause and resume, runtime `add_node`, kill |
 | `runner.activities` | All I/O: agent calls with an idempotent cache, a git worktree sandbox per run, verification |
 | `projection` | A rebuildable SQLite projection of workflow events (the UI reads this) |
-| `ui` | A read-only web board over the projection: the graph with live node states, loop-backs, outputs and the event timeline |
+| `ui` | A read-only React board (TanStack Query, Router, Table) over the projection: the graph with live node states, loop-backs, outputs and a sortable, filterable event table |
 | `mcp_server` | Shared run state and per-agent notes, over MCP |
 | `adapters` | Agent plugins (`claude`, plus a scripted `fake` for tests) |
 | `cli` | `graphtory worker / mcp / ui / plan / run / show / approve / reject / resume / kill / approver-add` |
@@ -52,7 +52,7 @@ Task → Proposal → Context → Plan (as code) → Validate → ✋ Approve pl
 
 ![The Graphtory board showing a finished run with a review failure and a loop back to build](docs/assets/ui.png)
 
-<sub>`graphtory ui` on the real forced-review-fail run: the review failed once, the run looped back to `build`, then merged and verified. Click a node for its latest output; `#node` in the URL deep-links a selection. It cannot change a run.</sub>
+<sub>`graphtory ui` on the real forced-review-fail run: the review failed once, the run looped back to `build`, then merged and verified. Click a node for its latest output; `?node=review` in the URL deep-links a selection. It cannot change a run. The built app is committed under `src/graphtory/ui_dist`; to change it, `cd ui && npm ci && npm run dev` (proxies `/api` to `graphtory ui`), then `npm run build`. The status orb is from [Rare UI](https://rareui.com).</sub>
 
 ## Quickstart
 
