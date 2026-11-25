@@ -13,7 +13,7 @@ const KIND: Record<string, { cls: string; label: string; Icon: typeof Circle }> 
 };
 
 /** Hex for canvas/WebGL users (the CSS tokens carry the same hues). */
-export const ORB_HEX: Record<string, string> = { ok: "#22c55e", bad: "#ef4444", run: "#3b82f6", wait: "#f59e0b", pause: "#a855f7", idle: "#94a3b8" };
+export const ORB_HEX: Record<string, string> = { ok: "#34d399", run: "#34d399", bad: "#f87171", wait: "#94a3b8", pause: "#94a3b8", idle: "#94a3b8" };
 
 export const kindOf = (state: string) => KIND[state] ?? KIND.pending;
 
