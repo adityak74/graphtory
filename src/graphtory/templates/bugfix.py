@@ -21,8 +21,9 @@ def bugfix_plan(task_id: str, title: str, test_cmd: str, agent: str = "claude") 
            signals=[Signal(id="tests", description="test suite passes", command=test_cmd)])
     for a, b in [("proposal", "context"), ("context", "plan_gate"), ("plan_gate", "build"), ("build", "review"),
                  ("review", "adversarial_review"), ("adversarial_review", "pr"), ("pr", "team_review"),
-                 ("merge_gate", "merge"), ("merge", "verify")]:
+                 ("merge_gate", "merge")]:
         g.edge(a, b)
+    g.edge("merge", "verify", "pass")  # a failed merge must end the run, never reach verify
     g.edge("team_review", "build", "rejected", 3)
     g.edge("team_review", "merge_gate", "approved")
     g.edge("verify", "build", "fail", 2)

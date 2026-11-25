@@ -24,3 +24,8 @@ def test_prompts():
         if n.kind not in GATE_KINDS and n.kind != "merge":
             assert n.prompt.strip(), n.id
             assert n.agent == "claude"
+
+
+def test_failed_merge_cannot_reach_verify():
+    e = next(e for e in bugfix_plan("t", "fix x", "pytest").edges if (e.src, e.dst) == ("merge", "verify"))
+    assert e.when == "pass"

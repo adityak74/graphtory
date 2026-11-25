@@ -188,3 +188,36 @@ def test_commit_status_and_add_failures(env, monkeypatch):
         res = run(A.run_node, req(env, run_id=f"r-{bad}"))
         assert res["status"] == "fail" and msg in res["output"]
         monkeypatch.setattr(A, "_git", real)
+
+
+class Junky:
+    only_junk = False
+
+    async def run(self, node, prompt, workdir, mcp_url):
+        for d, f in (("__pycache__", "x.cpython-313.pyc"), (".pytest_cache", "v"), ("node_modules/p", "i.js")):
+            os.makedirs(os.path.join(workdir, d), exist_ok=True)
+            open(os.path.join(workdir, d, f), "w").write("junk")
+        if not Junky.only_junk:
+            open(os.path.join(workdir, "real.txt"), "w").write("work")
+        return AgentResult("pass", "ok")
+
+
+def test_junk_is_never_committed(env, monkeypatch):
+    monkeypatch.setattr(A, "load_adapter", lambda name: Junky())
+    Junky.only_junk = False
+    run(A.run_node, req(env))
+    wt = str(env / ".graphtory/worktrees/r1")
+    tracked = git("ls-tree", "-r", "--name-only", "HEAD", cwd=wt)
+    assert "real.txt" in tracked.split()
+    assert "pyc" not in tracked and ".pytest_cache" not in tracked and "node_modules" not in tracked
+
+
+def test_only_junk_changes_commit_nothing_and_pass(env, monkeypatch):
+    monkeypatch.setattr(A, "load_adapter", lambda name: Junky())
+    Junky.only_junk = True
+    try:
+        out = run(A.run_node, req(env, run_id="r2"))
+    finally:
+        Junky.only_junk = False
+    assert out["status"] == "pass"
+    assert "graphtory: build" not in git("log", "--format=%s", cwd=str(env / ".graphtory/worktrees/r2"))
