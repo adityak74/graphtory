@@ -50,6 +50,10 @@ Task → Proposal → Context → Plan (as code) → Validate → ✋ Approve pl
 
 ### The board
 
+<p align="center"><img src="docs/assets/demo-ui.gif" alt="The board live: a run starts, its graph fills in, and each gate is approved from the page" width="820"></p>
+
+<p align="center"><sub>A scripted-agent run, recorded from the real board in a real browser: the run appears, the graph fills in, and each of the three gates is approved from the page. Regenerate with <code>uv run --with playwright --with pillow python docs/demo/record_ui.py REPO</code> (needs the stack running).</sub></p>
+
 ![The dashboard: three runs live, each with its own graph](docs/assets/dashboard.png)
 
 ![The Graphtory board showing a finished run with a review failure and a loop back to build](docs/assets/ui.png)
