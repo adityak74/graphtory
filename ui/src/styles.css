@@ -120,5 +120,5 @@ a.item .mono, a.item .r { color: var(--text-3); font-size: 12px; } a.item .r { t
 .empty { padding: 96px 0; } .empty h1 { font-size: 28px; line-height: 32px; margin-bottom: 8px; } .empty p { color: var(--text-2); max-width: 36rem; }
 .credit { margin-top: 48px; color: var(--text-3); font-size: 12px; }
 
-@media (max-width: 960px) { .shell { grid-template-columns: 1fr; } .side { position: static; height: auto; max-height: 240px; border-right: 0; border-bottom: 1px solid var(--line); } .cols { grid-template-columns: 1fr; } .main { padding: 24px 16px; } .grid { grid-template-columns: 1fr; } a.item { grid-template-columns: minmax(0, 1fr) 96px; } a.item .mono { display: none; } }
+@media (max-width: 960px) { svg.graph:not(.mini) { max-width: none; margin: 0; } .shell { grid-template-columns: 1fr; } .side { position: static; height: auto; max-height: 240px; border-right: 0; border-bottom: 1px solid var(--line); } .cols { grid-template-columns: 1fr; } .main { padding: 24px 16px; } .grid { grid-template-columns: 1fr; } a.item { grid-template-columns: minmax(0, 1fr) 96px; } a.item .mono { display: none; } }
 @media (prefers-reduced-motion: reduce) { .page, .dot, .gnode circle { animation: none !important; } * { transition: none !important; } }
