@@ -62,6 +62,8 @@ uv run graphtory mcp                          # MCP server on 127.0.0.1:7801
 
 uv run graphtory run --repo PATH --title "fix the failing test" \
     --test-cmd "pytest -q" --agent claude --solo
+uv run graphtory plan --repo PATH --title "add feature X" --test-cmd "pytest -q" --out plan.json   # an agent designs the graph
+uv run graphtory run --repo PATH --plan plan.json --solo                                              # run the plan you reviewed
 uv run graphtory show RUN_ID                  # state, plan, PASS signals
 uv run graphtory approve RUN_ID plan_gate --user bob
 uv run graphtory approver-add bob            # optional: require a per-approver token on gates
@@ -75,9 +77,11 @@ uv run graphtory approver-add bob            # optional: require a per-approver 
 
 Plans are code, so they diff, review and test like code. The bug-fix template is the reference: it wires the nodes, the gates, the loop caps and the PASS signals, then the validator refuses to start anything malformed (`graphtory run` exits 2 before touching Temporal).
 
+For feature work, `graphtory plan` has an agent design the graph in a throwaway clone of your repo, retries with the validator's complaints, and writes `plan.json` for you to read before `graphtory run --plan`. The planner chooses the shape and the prompts, never what runs on your machine: verify always runs only your `--test-cmd`, every node uses the agent you chose, and loop caps are clamped to 5.
+
 ## Status
 
-**v0.1, early.** The bug-fix flow runs end to end against real activities, and the workflow, projection, activities and CLI are covered by 85 tests. It has also passed with real Claude on toy repos, including a forced review failure: the build re-ran with the reviewer's feedback and the run still merged and verified. Each run used a live dev server and the versioned worker, with gates approved by hand. Not yet proven: a bug hard enough to fail without being forced, loop caps and `resume` against a real model, and a long run. Feature work and full apps are the next milestones, then the UI and dream mode. See [SPEC.md](SPEC.md) for the design and the open gaps.
+**v0.1, early.** The bug-fix flow runs end to end against real activities, and the workflow, projection, activities and CLI are covered by 85 tests. It has also passed with real Claude on toy repos, including a forced review failure: the build re-ran with the reviewer's feedback and the run still merged and verified. Each run used a live dev server and the versioned worker, with gates approved by hand. Not yet proven: a bug hard enough to fail without being forced, loop caps and `resume` against a real model, and a long run. Feature work has started (`graphtory plan`); full apps, then the UI and dream mode, are next. See [SPEC.md](SPEC.md) for the design and the open gaps.
 
 ## Known limits
 
