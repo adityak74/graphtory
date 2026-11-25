@@ -10,9 +10,9 @@ Write the plan as code. Run it on [Temporal](https://temporal.io). Every agent s
 
 </div>
 
-<p align="center"><img src="docs/assets/demo.gif" alt="A Graphtory bug-fix run: start, show, three gates approved, PASS" width="820"></p>
+<p align="center"><img src="docs/assets/demo-claude.gif" alt="A Graphtory bug-fix run with real Claude: failing test, three gates approved, merged, verify passes" width="820"></p>
 
-<p align="center"><sub>A real run of the bug-fix graph: three gates approved by two people, verify passes. It uses the scripted <code>fake</code> agent, so no model is called. Regenerate with <code>uv run --with pillow python docs/demo/record.py</code>.</sub></p>
+<p align="center"><sub>A real run with real Claude on a toy repo: the agent fixes <code>a - b</code> to <code>a + b</code>, three gates are approved, the branch merges to <code>main</code> and verify passes (about a minute of wall clock). The GIF is the captured output. Regenerate with <code>uv run --with pillow python docs/demo/record_real.py</code>; <code>docs/demo/record.py</code> does the same with the scripted <code>fake</code> agent.</sub></p>
 
 ![Graphtory architecture](docs/assets/architecture.png)
 

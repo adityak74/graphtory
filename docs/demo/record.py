@@ -73,7 +73,7 @@ W, H, PAD, FS = 1000, 560, 20, 15
 BG, FG, DIM, GREEN, BLUE = (24, 26, 32), (214, 218, 226), (130, 138, 152), (120, 220, 140), (130, 180, 255)
 
 
-def render(steps):
+def render(steps, title="graphtory  ·  real run, scripted agent (--agent fake)", dest=OUT):
     f = ImageFont.truetype(FONT, FS)
     lh = FS + 6
     rows = (H - 56 - PAD) // lh
@@ -86,7 +86,7 @@ def render(steps):
         d.rectangle([0, 0, W, 36], fill=(38, 41, 50))
         for i, c in enumerate([(255, 95, 86), (255, 189, 46), (39, 201, 63)]):
             d.ellipse([16 + i * 22, 12, 28 + i * 22, 24], fill=c)
-        d.text((W // 2, 18), "graphtory  ·  real run, scripted agent (--agent fake)", font=f, fill=DIM, anchor="mm")
+        d.text((W // 2, 18), title, font=f, fill=DIM, anchor="mm")
         for i, (t, c) in enumerate(lines[-rows:]):
             d.text((PAD, 52 + i * lh), t + ("▌" if cursor and i == len(lines[-rows:]) - 1 else ""), font=f, fill=c)
         frames.append(im)
@@ -106,8 +106,8 @@ def render(steps):
             frame(90)
         frame(700)
     frame(2500)
-    frames[0].save(OUT, save_all=True, append_images=frames[1:], duration=durs, loop=0, optimize=True)
-    print(f"{OUT} {OUT.stat().st_size // 1024} KB, {len(frames)} frames")
+    frames[0].save(dest, save_all=True, append_images=frames[1:], duration=durs, loop=0, optimize=True)
+    print(f"{dest} {dest.stat().st_size // 1024} KB, {len(frames)} frames")
 
 
 if __name__ == "__main__":
