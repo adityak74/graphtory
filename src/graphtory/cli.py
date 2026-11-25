@@ -54,6 +54,13 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("approver-add").add_argument("name")
     dr = sub.add_parser("dream")
     dr.add_argument("--candidate", help="JSON file of template edits; read-only offline evaluation, ships nothing")
+    dr.add_argument("--propose", metavar="OUT", help="ask a model for a candidate from the recorded runs; writes OUT, changes nothing")
+    dr.add_argument("--mine", metavar="OUT", help="mine human gate rejections into a tighten-only candidate; writes OUT, changes nothing")
+    dr.add_argument("--adopt", metavar="FILE", help="adopt a candidate: ship verdicts alone, judge-class ones need --user (signed when auth is on)")
+    dr.add_argument("--user", default="")
+    dr.add_argument("--confirm", metavar="SHA", help="check live runs since adoption; switches the edit off if they score worse")
+    dr.add_argument("--revert", metavar="SHA")
+    dr.add_argument("--agent", default="claude")
     pl = sub.add_parser("plan")
     pl.add_argument("--repo", required=True)
     pl.add_argument("--title", required=True)
@@ -166,6 +173,66 @@ def _approver_add(name: str) -> int:
     return 0
 
 
+def _dream(args) -> int:
+    from graphtory import dream as D
+    from graphtory import mine as M
+    from graphtory.dream import report
+    from graphtory.plugins import load_adapter
+    from graphtory.projection import Projection
+    from graphtory.replay import Candidate, evaluate
+
+    p = Projection(db_path())
+    try:
+        runs = {r["run_id"]: p.events(r["run_id"]) for r in p.runs()}
+        base = D.current_plan(bugfix_plan("template", "template", "<test command>"))
+        show = lambda v: print(f"verdict: {v['verdict']}\n" + "".join(f"- {x}\n" for x in v["reasons"]))
+        if args.revert:
+            rows = D.load_store()
+            hit = [r for r in rows if r["sha"] == args.revert and r["active"]]
+            for r in hit:
+                r["active"] = False
+            D.save_store(rows)
+            print("reverted" if hit else "no such active edit")
+            return 0 if hit else 2
+        if args.confirm:
+            v = D.confirm(args.confirm, runs)
+            print(f"{v['status']}: " + "; ".join(v["reasons"]))
+            return 0
+        if args.propose or args.mine:
+            try:
+                if args.mine:
+                    c, trig = asyncio.run(M.mine(base, runs, load_adapter(args.agent)))
+                    doc = {"ops": c.ops, "triggers": trig}
+                else:
+                    doc = {"ops": asyncio.run(D.propose(base, p, load_adapter(args.agent))).ops}
+            except ValueError as e:
+                print(e, file=sys.stderr)
+                return 2
+            with open(args.propose or args.mine, "w") as f:
+                json.dump(doc, f, indent=1)
+            print(f"wrote {args.propose or args.mine}: {len(doc['ops'])} op(s); evaluate it with --candidate, nothing was changed")
+            return 0
+        if args.candidate or args.adopt:
+            path = args.candidate or args.adopt
+            doc = json.load(open(path))
+            c = Candidate(doc["ops"])
+            v = M.evaluate_mined(base, c, doc["triggers"], runs) if "triggers" in doc else evaluate(base, c, runs)
+            if not args.adopt:
+                show(v)
+                print("(an estimate from recorded runs; nothing was changed)")
+                return 0
+            keys = approvers()
+            proof = D.adopt_proof(keys[args.user], D.digest(c)) if keys and args.user in keys else ""
+            r = D.adopt(base, c, runs, args.user, proof, verdict=v)
+            show(r)
+            print(f"adopted {r['sha']}" if r["adopted"] else "not adopted")
+            return 0 if r["adopted"] else 2
+        print(report(p), end="")
+    finally:
+        p.close()
+    return 0
+
+
 def _plan(args) -> int:
     from graphtory.planner import PlanError, make_plan
 
@@ -211,20 +278,7 @@ def main(argv: list[str] | None = None, client: Client | None = None) -> int:
     if args.cmd == "ui":
         return _ui(args.port)
     if args.cmd == "dream":
-        from graphtory.dream import report
-        from graphtory.projection import Projection
-        p = Projection(db_path())
-        try:
-            if args.candidate:
-                from graphtory.replay import Candidate, evaluate
-                runs = {r["run_id"]: p.events(r["run_id"]) for r in p.runs()}
-                v = evaluate(bugfix_plan("template", "template", "<test command>"), Candidate.load(args.candidate), runs)
-                print(f"verdict: {v['verdict']}\n" + "".join(f"- {x}\n" for x in v["reasons"]) + "(an estimate from recorded runs; nothing was changed)")
-                return 0
-            print(report(p), end="")
-        finally:
-            p.close()
-        return 0
+        return _dream(args)
     if args.cmd == "plan":
         return _plan(args)
     if args.cmd == "run":  # validate before touching Temporal

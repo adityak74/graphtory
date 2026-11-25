@@ -9,7 +9,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 
-from graphtory.plan import GATE_KINDS, Edge, Node, Plan
+from graphtory.plan import GATE_KINDS, Edge, Node, Plan, Signal
 from graphtory.score import score
 from graphtory.validate import validate
 
@@ -19,7 +19,7 @@ MAX_STEPS = 200
 
 @dataclass
 class Candidate:
-    """ops: add_node {node, edges}, remove_node {id}, set_prompt {id, prompt}, set_loop_cap {src, dst, max_loops},
+    """ops: add_node {node, edges}, remove_node {id}, set_prompt {id, prompt}, set_loop_cap {src, dst, max_loops}, add_signal {id, signal},
     set_score {} (any change to the score or its weights)."""
     ops: list[dict] = field(default_factory=list)
 
@@ -38,6 +38,8 @@ def is_judge_class(plan: Plan, c: Candidate) -> bool:
     judges = {n.id for n in plan.nodes if _is_judge(n)}
     for op in c.ops:
         kind = op.get("op")
+        if kind == "add_signal":
+            return True  # a signal runs a command on the host: always a human's call
         if kind not in ("add_node", "remove_node", "set_prompt", "set_loop_cap"):
             return True  # set_score, or anything unknown: fail closed
         if kind == "add_node":
@@ -64,6 +66,8 @@ def apply(plan: Plan, c: Candidate) -> Plan:
             p.edges = [e for e in p.edges if op["id"] not in (e.src, e.dst)]
         elif kind == "set_prompt":
             p.node(op["id"]).prompt = op["prompt"]
+        elif kind == "add_signal":
+            p.node(op["id"]).signals.append(Signal(**op["signal"]))
         elif kind == "set_loop_cap":
             for e in p.edges:
                 if (e.src, e.dst) == (op["src"], op["dst"]) and e.max_loops is not None:
