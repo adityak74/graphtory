@@ -88,7 +88,7 @@ def test_claude_options(monkeypatch):
     o = seen["opts"]
     assert o.permission_mode == "acceptEdits" and o.setting_sources == []
     assert o.allowed_tools == ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "mcp__graphtory"]
-    assert o.env == {"GRAPHTORY_DB": "", "GRAPHTORY_HOME": ""} and o.cwd == "/wd"
+    assert o.env["GRAPHTORY_DB"] == "" and o.env["GRAPHTORY_HOME"] == "" and o.cwd == "/wd"
     assert o.sandbox["enabled"] and o.sandbox["allowUnsandboxedCommands"] is False
     assert o.sandbox["filesystem"]["allowRead"] == ["/wd"] and o.hooks["PreToolUse"]
 
@@ -119,3 +119,14 @@ def test_guard_hook_denies_outside_and_allows_inside(tmp_path):
     deny = asyncio.run(hook({"tool_input": {"file_path": "/etc/passwd"}}, "id", None))
     assert deny["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert asyncio.run(hook({"tool_input": {"file_path": "a.py"}}, "id", None)) == {}
+
+
+def test_agent_env_blanks_host_secrets_but_not_its_own_login(monkeypatch):
+    from graphtory.adapters.claude import build_options
+    for k, v in {"GOOGLE_AI_API_KEY": "g", "MY_DB_PASSWORD": "p", "GITHUB_TOKEN": "t", "ANTHROPIC_API_KEY": "a",
+                 "CLAUDE_CODE_OAUTH_TOKEN": "o", "PATH": "/bin"}.items():
+        monkeypatch.setenv(k, v)
+    env = build_options(Node(id="b", kind="build", agent="claude"), "/tmp/w", "http://x").env
+    assert all(env[k] == "" for k in ("GOOGLE_AI_API_KEY", "MY_DB_PASSWORD", "GITHUB_TOKEN"))
+    assert not {"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "PATH"} & set(env)  # left alone: the agent logs in with them
+    assert env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1"                          # and its shell subprocesses lose them
