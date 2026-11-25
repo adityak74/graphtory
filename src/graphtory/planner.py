@@ -18,6 +18,8 @@ Rules:
 - Node kinds: proposal, context, plan_gate, build, review, adversarial_review, pr, team_review, merge_gate, merge, verify, custom.
 - Agent nodes need a specific `prompt` written for this task (name the files, behaviour and edge cases you found). Gates and `merge` have no prompt.
 - Split big work into several `build` nodes in sequence if that helps; each should be small enough to review.
+- With several `build` nodes, chain them with `always` edges; every review, adversarial_review, team_review and verify failure loops back to the FIRST build so later builds re-run on top of it.
+- Every path must pass a `build` and a `review` before `verify`; every node except `verify` needs an edge on its success path.
 - The first node is the entry; `plan_gate` must be the first gate reached. There must be a `build`, a `review`, a `merge` and a final `verify` node.
 - Edges: `when` is always|pass|fail|approved|rejected. Nodes that give a verdict or decision (plan_gate, review, adversarial_review, team_review, merge_gate, merge, verify) must route on it, never on `always`.
 - Every loop-back edge needs `max_loops` (at most 5).

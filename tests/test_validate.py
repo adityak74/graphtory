@@ -88,3 +88,43 @@ def test_bugfix_shape_is_valid():
     g.edge("merge", "verify")
     g.edge("verify", "build", "fail", max_loops=2)
     assert validate(g.compile()) == []
+
+
+def two_builds(**kw):
+    """proposal -> plan_gate -> build_a -> build_b -> review -> verify; review and verify loop back to build_a."""
+    g = Graph("t", "t")
+    for i, k in [("proposal", "proposal"), ("plan_gate", "plan_gate"), ("build_a", "build"), ("build_b", "build"),
+                 ("review", "review"), ("merge", "merge")]:
+        g.node(i, k)
+    g.node("verify", "verify", judge=True, locked=True, signals=[SIG])
+    for a, b in [("proposal", "plan_gate"), ("build_a", "build_b"), ("build_b", "review")]:
+        g.edge(a, b)
+    g.edge("plan_gate", "build_a", "approved")
+    g.edge("plan_gate", "proposal", "rejected", 3)
+    g.edge("review", "merge", "pass")
+    g.edge("review", "build_a", "fail", 2)
+    g.edge("merge", "verify", "pass")
+    g.edge("verify", "build_a", "fail", 2)
+    return g.compile()
+
+
+def test_two_build_plan_is_valid():
+    assert validate(two_builds()) == []
+
+
+def test_a_path_that_skips_review_is_refused():
+    p = two_builds()
+    p.edges.append(Edge(src="build_b", dst="merge"))  # a second route out of build_b that never meets review
+    assert any("review" in e for e in validate(p))
+
+
+def test_a_path_that_skips_verify_is_refused():
+    p = two_builds()
+    p.edges = [e for e in p.edges if e.src != "merge"] + [Edge(src="merge", dst="verify", when="fail")]  # merge passing ends the run
+    assert any("verify" in e for e in validate(p))
+
+
+def test_a_path_that_skips_build_is_refused():
+    p = two_builds()
+    p.edges.append(Edge(src="plan_gate", dst="review", when="approved"))  # a second route that never meets a build
+    assert any("build" in e for e in validate(p))
