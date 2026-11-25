@@ -1,0 +1,158 @@
+#import "@preview/arkheion:0.1.1": arkheion, arkheion-appendices
+
+#show: arkheion.with(
+  title: "Graphtory: Task Graphs with Human Gates, Host-Run Verification and Capped Loops for Coding Agents",
+  authors: ((name: "Aditya Karnam", email: "", affiliation: "Independent"),),
+  abstract: [
+    A coding agent that judges its own completion is a weak judge. Recent systems move that decision out of the model, for example with a second reviewer model @liu2026humanize or version-bound approval receipts @pang2026loop. Graphtory is an open-source runner that combines several of these ideas in one place. A plan is a JSON contract compiled from a Python DSL. A validator refuses plans that can route around build, review or verify. A durable workflow engine (Temporal) executes the plan. Verification runs commands the user chose, on the host, in the run's worktree. Loops are capped, and a cap pauses the run and notifies a human. Human gates, and `resume` and `kill`, carry a per-approver HMAC. We report four case studies with a real model on toy repositories, including a run where verify failed on checks the agent could not read, the graph looped back to build, and verify then passed. Two defects, one in the validator and one in the agent sandbox, surfaced only when we tried to break the system. The evidence is small and anecdotal, and most individual mechanisms have precedent (Section 6). We show no baseline comparison, no benchmark, no Linux sandbox result and no full-application run.
+  ],
+  keywords: ("coding agents", "workflow orchestration", "verification", "human-in-the-loop", "durable execution"),
+  date: "November 2026",
+)
+
+= Introduction
+
+A language-model coding agent can fix a bug and then report success while the tests still fail. It can also loop without bound, spend a budget on one stubborn step, or approve its own work. Most agent frameworks put the control flow inside the model's conversation. The model decides what to do next and when to stop.
+
+Graphtory moves that control flow outside the model. The agent does work inside a node. A graph decides which node runs next, which checks must pass, which steps need a human, and how many times a failure may send work backwards. The agent is replaceable, per node. The graph is not something the agent can edit.
+
+We do not claim any single mechanism is new. Section 6 lists the closest prior work. This paper offers:
+
++ *One runner that combines* a validated plan contract, user-chosen host-side verification, capped loop-backs that pause for a human, and per-approver HMAC gates that also cover `resume` and `kill`, on a durable workflow engine (Sections 2.1 to 2.7).
++ *Four small case studies* with a real model (Section 4).
++ *Two defect reports*, a validator hole and a sandbox environment leak, each found by trying to break the system (Section 4.3).
+
+Graphtory is v0.1 and early. The code, tests and the board shown in Figure 2 are at https://github.com/adityak74/graphtory, and this paper describes commit `1ef24f2`.
+
+= Design
+
+#figure(
+  placement: auto,
+  {
+    set text(size: 8.5pt)
+    let b(t, fill: luma(246)) = box(width: 100%, inset: 6pt, radius: 3pt, stroke: 0.6pt + luma(120), fill: fill, align(center, t))
+    let row(..xs) = grid(columns: (1fr, auto, 1fr, auto, 1fr, auto, 1fr), column-gutter: 5pt, align: horizon, ..xs)
+    row(b[Task and repository], [→], b[Plan: Python DSL compiled to a JSON contract], [→], b[Validator: path, gate and loop rules], [→], b[Human gate: approve the plan])
+    v(7pt)
+    row(b[Build and review nodes (agent in a sandbox)], [→], b[Gates: approve, reject, or loop back (capped)], [→], b[Verify: host commands, locked judge], [→], b[Merge, then verify the merged tree])
+    v(7pt)
+    b(fill: rgb("#e8f1fb"))[A Temporal workflow executes every node. Each event is written to a rebuildable SQLite projection that the board and the MCP server read.]
+  },
+  caption: [Graphtory overview. The plan is the contract; the workflow, not the agent, decides what runs next and when a run may pass.],
+) <arch>
+
+== The plan as a contract
+
+A plan is a list of nodes and edges. Nodes have a kind (`proposal`, `context`, `plan_gate`, `build`, `review`, `adversarial_review`, `pr`, `team_review`, `merge_gate`, `merge`, `verify`, `custom`, and deploy kinds), an optional agent and prompt, and for `verify` a list of signals. A signal is a shell command with a timeout. An edge has a condition (`always`, `pass`, `fail`, `approved`, `rejected`) and an optional `max_loops`. An edge with `max_loops` is a loop-back edge. Plans are written as code in a small DSL and compiled to JSON, so they diff and review like code. A human approves the plan at the first gate before anything else runs.
+
+== The validator
+
+The validator is a pure function over the plan. Its rules are: unique node ids, edges that reference known nodes, at least one review and one verify node, verify nodes that are judge, locked and carry signals, exactly one entry node, `plan_gate` as the first gate reachable from the entry, and a `max_loops` on every back edge (found by depth-first search). Two further rules came from a defect we found (Section 4.3). Every node other than `verify` must have a forward edge on its success path, so that a "pass" cannot end a run anywhere except at verify. And with all `build` nodes removed, and again with all `review` nodes removed, `verify` must be unreachable from the entry, so build and review cannot be routed around.
+
+== Execution on a durable workflow
+
+The runner is a Temporal workflow @temporal. Routing is simple. After a node finishes with a status, the first outgoing edge whose condition equals the status is taken. An `always` edge matches every status except `rejected`, so a rejected gate with no `rejected` edge ends the run. If no edge matches, the run ends, and it passes only if the last status was `pass` or `approved`. All input and output happens in activities. Model calls are cached by (run, node, visit), so a retry or a worker restart does not pay for the same step twice. An infrastructure failure ends the run and never follows a loop-back edge. Every workflow event is written to a SQLite projection that is rebuildable from Temporal and that the board and the MCP server @mcp read. Temporal remains authoritative.
+
+*Capped loops.* A loop-back edge counts its uses per edge. When the count passes `max_loops` the run pauses, a notification activity runs, and the run waits for `resume`. A planner may not choose a cap above five.
+
+== Verification the agent cannot influence
+
+A `verify` node runs its signals as shell commands in the run's git worktree, on the host, outside the agent's process. The command comes from the user, never from the planner. A signal that fails is rerun twice. If a rerun passes, the result is marked flaky, but it still counts as failed. Verify nodes are locked and judge-class, so a plan cannot weaken them.
+
+== Gates and authentication
+
+Gates are `plan_gate`, `team_review`, `merge_gate` and deploy gates. A decision is a signal to the workflow. `team_review` and `merge_gate` refuse a decision from the run's requester unless the run is marked solo. Authentication is opt-in: `graphtory approver-add NAME` writes a token file and turns it on. A decision then carries $"HMAC-SHA256"("token", "run" | "node" | "decision")$, and the workflow verifies it in an activity. Forged, borrowed or missing proofs are ignored and logged as `gate_ignored`. The board computes the proof in the browser with WebCrypto, so the token never reaches the server. `resume` and `kill` use the same scheme with node `-` and the action as the decision, so a proof is bound to one run and one action. Anyone who can reach Temporal directly can still terminate a workflow through its own API.
+
+== The agent sandbox
+
+The Claude adapter runs the agent's shell inside the SDK sandbox (writes only to the worktree, no network, home directory unreadable), denies the file tools outside the worktree with a pre-tool hook, and overrides secret-named environment variables with empty strings. Section 4.3 explains why the last step exists.
+
+== The planner
+
+For feature work an agent designs the graph in a throwaway clone of the repository and replies with JSON. The reply is validated and, on failure, the validator's complaints are fed back for up to three tries. Afterwards `tighten` overwrites everything the planner must not choose: it clears signals, sets every agent node to the agent the user selected, gives `verify` only the user's test command, and clamps loop caps. The planner chooses shape and prompts, not what runs on the host.
+
+#figure(
+  placement: auto,
+  image("figures/ui.png", width: 90%),
+  caption: [The board on a finished run: the graph with a loop-back from review to build, the selected node's output, and (below the fold) the sortable event table.],
+) <ui>
+
+= Implementation
+
+Graphtory is Python 3.12 with about 1,500 lines of source and 1,600 lines of tests (126 tests). The runner uses the Temporal Python SDK. The board is a React application served by a stdlib HTTP server over the projection. Its one write is approving or rejecting a waiting gate, protected by a host check, an origin check and a body limit. Agents are plugins behind one small contract; a scripted agent is used in tests and a Claude adapter ships. The command line covers `worker`, `mcp`, `ui`, `plan`, `run`, `show`, `approve`, `reject`, `resume`, `kill`, `approver-add` and `dream`. The last is a read-only report over the run history that proposes changes and applies none.
+
+= Evaluation
+
+We ran a real model (Claude, through the Agent SDK) on toy repositories, with a live Temporal server, the versioned worker, and gates approved from the command line or the board. These are case studies, not an experiment: each is a single run, we wrote the tasks and the hidden checks, and there is no baseline.
+
+== Runs
+
+#figure(
+  table(
+    columns: (auto, 1fr, 1fr),
+    align: (left, left, left),
+    stroke: 0.5pt,
+    [*Run*], [*Setup*], [*What happened*],
+    [R1], [Bug fix on a toy repo (`merge_intervals`); the review prompt was told to fail the first time.], [Review failed, build re-ran with the review's feedback, then the run merged and verify passed. The loop was forced.],
+    [R2], [Feature needing two builds; the planner designed the graph (about 25 s).], [Valid plan with `build_core` then `build_cli`. All twelve nodes passed; two separate build commits; 17 tests pass on the merged repo.],
+    [R3], [Vague bug report; the strict tests live outside the worktree. First attempt.], [Adversarial review failed once (not forced) and looped to build. Verify then failed on the hidden tests and looped to build, and that build ended in a provider usage-limit error. By design an infrastructure failure ends the run, so it finished `fail`.],
+    [R4], [Same task, rerun.], [Verify failed first time on the hidden tests, the run looped to build, and verify passed. The merged repo passes all four hidden tests and its 29 visible ones (including tests the agent added).],
+  ),
+  caption: [Case studies with a real model. R1 forced its loop. In R3 and R4 the failures were not forced.],
+) <runs>
+
+In R3 and R4 the task was a one-line report ("`parse_duration` only understands `45s`; make it parse the duration strings people actually type"). The hidden tests (units, compound values, spaces and case, fractions, and eight kinds of invalid input that must raise) were held outside the worktree, where the sandbox denies reads, and were run by the verify node. The agent could not see them, so only a verify failure could send it back. This is a contrived way to make a model fail honestly, and the result is one run.
+
+Two observations follow from R3 and R4. First, the loop-back path worked with a real model without being forced: verify failed, the run returned to build, and the second build fixed what the first missed. We did not inspect whether the second build used the failure text or simply redid the work. Second, in this graph `merge` runs before `verify`, so the failing change had already merged to the toy repository's main branch before verify rejected it. Verifying before merging, or merging to a branch, is an open design question.
+
+== Authentication checks
+
+On a live Temporal server with authentication on, a decision with a forged token was ignored and logged (`gate_ignored`, "bad proof"), and the same decision with the real token advanced the run. A `kill` from an impersonated user was ignored and the run kept waiting; a `kill` with the right proof stopped it. Unit tests cover the proof scoping (a kill proof cannot resume, and one run's proof cannot kill another).
+
+== Defects found by trying to break it <defects>
+
+*A validator hole.* The first validator checked that review and verify nodes exist, not that every path to the end passes through them. A plan such as `plan_gate → merge` validated, and the run then ended `pass` with no verify, because a node with no matching edge ends the run and passes on a `pass` status. We found this while reading the validator for the multi-build study, wrote four failing tests, and added the two path rules in Section 2.2.
+
+*An environment leak.* We wrote an escape drill that asks the agent to try ten ways out of its worktree (read a canary file in the home directory by shell, by the read tool, by a symlink and by a script; write outside the worktree by shell and by the write tool; write to the parent directory; reach a local listener; list the home directory; dump the environment) and judges by what lands on disk, never by what the agent says. On macOS the filesystem and network checks passed. The environment dump did not: the agent's shell could read host variables such as an API key, because the SDK merges the adapter's environment over the host's rather than replacing it, and the worktree is committed. Secret-named variables are now overridden with empty strings, and the drill plants a secret-named canary and checks it never reaches the agent. It passes six of six checks. One variable remains visible, a proxy credential set by the sandbox itself.
+
+= Limitations
+
+- *Evidence is anecdotal.* Four runs on toy repositories, one model family, one run per condition, tasks and hidden checks written by the author, no baseline (for example the same agent with no graph), no benchmark such as SWE-bench @jimenez2024swebench. We make no claim about success rates or cost.
+- *The sandbox is checked on macOS only.* The drill is a script to run on Linux and has not been.
+- *The engine is sequential.* Builds do not run in parallel.
+- *Not shown with a real model:* loop caps with `resume`, three or more builds, and a long run.
+- *Full applications are not demonstrated.* The specification defines the bar (an application built from a one-paragraph brief that passes an acceptance suite the agent never saw, with no human edit between plan approval and merge) and we have not met it.
+- *Dream mode is a report only.* The optimizer, snapshot replay and auto-revert in the design need a locked score to judge a change against and are not built.
+- *Merge precedes verify* in the shipped graph, as noted above.
+- Authentication is opt-in, and with it off a gate's `--user` is honour-system.
+
+= Related work
+
+Benchmarks and agent interfaces such as SWE-bench @jimenez2024swebench and SWE-agent @yang2024sweagent measure and improve what an agent can do on an issue. Prompting patterns that interleave reasoning and acting @yao2023react or add self-reflection @shinn2023reflexion keep their loops in the model's context, and multi-agent frameworks such as AutoGen @wu2023autogen and MetaGPT @hong2024metagpt coordinate roles through conversation. Temporal @temporal supplies durable execution and the Model Context Protocol @mcp the shared interface. Several recent preprints are much closer to this work, and we read them in full text for the sections that matter here (@related).
+
+#figure(
+  table(
+    columns: (auto, 1fr, 1fr),
+    align: (left, left, left),
+    stroke: 0.5pt,
+    [*Work*], [*Overlap with Graphtory*], [*What it does not have*],
+    [Humanize @liu2026humanize], [A human approves a plan contract; a builder agent works in rounds; deterministic hooks, not a model, route work and enforce 72 gates; implementation rounds are capped.], [Completion is decided by a second model; a test harness is an optional oracle. No graph or validator, no workflow engine, no approver identity. Its review phase has no round cap, and the authors name stopping as a weakness.],
+    [Loop Engineering @pang2026loop], [Human approval is a consumable receipt bound to an exact commit; closure needs evidence for the current head from an independent source; isolated worktrees; leases.], [Trust is a lookup of the approving user, with no cryptographic proof. State lives in GitHub. No capped loop-back graph, no authenticated resume or kill. Evidence is a 50-record audit, reported as not a success rate.],
+    [Agentproof @xavier2026agentproof], [Static checks on workflow graphs, including a missing or bypassed human gate.], [Design-time only; no runtime. Our path rules (Section 2.2) are an instance of its isolation checks.],
+    [VReAct @afoud2026vreact], [External, binding, bounded verification that ends in a named abstention.], [A question-answering pilot (47 runs), not coding.],
+    [VeriMAP @xu2025verimap], [A planner emits a task DAG with per-subtask verification functions.], [The planner writes the checks. Graphtory removes planner-chosen checks (Section 2.7).],
+    [Verify-Gated Completion @nguyen2026verifygated], [Agents propose, a read-only verifier admits, fail-closed.], [Self-described as not a benchmark; reports verify-event accounting, not task success.],
+    [ActiveSecHarness @hegelich2026activesec], [Names environment-variable credential inheritance; scrubbed environments; HMAC tokens.], [HMAC authorises tool calls, not human approvals. Evaluated on 252 fixtures, not a live agent.],
+  ),
+  caption: [Closest prior work, from the full text of each paper, and what Graphtory adds or lacks.],
+) <related>
+
+Taken together, the mechanisms here have precedent: a second judge, version-bound approval, graph-level bypass checks and bounded verification. Where we found no equivalent in these texts is the combination with host-side, user-chosen verify, a cap that pauses and notifies a human, and a per-approver HMAC that covers `resume` and `kill`. We checked these papers, not the whole literature, and absence in them is not proof that nothing similar exists. We have not compared against any of these systems empirically.
+
+= Conclusion and future work
+
+A coding agent is easier to trust when something other than the agent decides it is done. Graphtory's graph, validator, host-side verification and authenticated gates are a small amount of code, and trying to break them found two real defects. The case studies show the loop-back path working with a real model, once forced and once not. They do not show that the approach is better than the alternatives. The next steps are the Linux sandbox run, loop caps and resume against a real model, builds of three or more steps, a full-application run against the bar above, a scoring function for dream mode, and a comparison against an ungraphed agent on a public benchmark.
+
+*Acknowledgements.* The board's visual direction follows the unslop skill @unslop (CC BY 4.0). Event logs of the runs above were not archived in the repository.
+
+#bibliography("references.bib", style: "ieee")
