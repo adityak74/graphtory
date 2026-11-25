@@ -52,6 +52,7 @@ def _parser() -> argparse.ArgumentParser:
     ui = sub.add_parser("ui")
     ui.add_argument("--port", type=int, default=7802)
     sub.add_parser("approver-add").add_argument("name")
+    sub.add_parser("dream")
     pl = sub.add_parser("plan")
     pl.add_argument("--repo", required=True)
     pl.add_argument("--title", required=True)
@@ -206,6 +207,15 @@ def main(argv: list[str] | None = None, client: Client | None = None) -> int:
         return _approver_add(args.name)
     if args.cmd == "ui":
         return _ui(args.port)
+    if args.cmd == "dream":
+        from graphtory.dream import report
+        from graphtory.projection import Projection
+        p = Projection(db_path())
+        try:
+            print(report(p), end="")
+        finally:
+            p.close()
+        return 0
     if args.cmd == "plan":
         return _plan(args)
     if args.cmd == "run":  # validate before touching Temporal

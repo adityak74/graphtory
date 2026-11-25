@@ -46,7 +46,7 @@ Task → Proposal → Context → Plan (as code) → Validate → ✋ Approve pl
 | `ui` | A React board (TanStack Query, Router, Table) over the projection: a live dashboard of every run's graph, per-run node states, loop-backs, outputs, a sortable event table, and approve/reject for waiting gates |
 | `mcp_server` | Shared run state and per-agent notes, over MCP |
 | `adapters` | Agent plugins (`claude`, plus a scripted `fake` for tests) |
-| `cli` | `graphtory worker / mcp / ui / plan / run / show / approve / reject / resume / kill / approver-add` |
+| `cli` | `graphtory worker / mcp / ui / plan / run / show / approve / reject / resume / kill / approver-add / dream` |
 
 ### The board
 
@@ -76,7 +76,8 @@ uv run graphtory plan --repo PATH --title "add feature X" --test-cmd "pytest -q"
 uv run graphtory run --repo PATH --plan plan.json --solo                                              # run the plan you reviewed
 uv run graphtory show RUN_ID                  # state, plan, PASS signals
 uv run graphtory approve RUN_ID plan_gate --user bob
-uv run graphtory approver-add bob            # optional: require a per-approver token on gates
+uv run graphtory approver-add bob            # optional: require a per-approver token on gates, resume and kill
+uv run graphtory dream                       # morning report from the run history (read-only, proposes only)
 ```
 
 - Use `--agent fake` to walk the whole graph without calling a model.
@@ -91,7 +92,7 @@ For feature work, `graphtory plan` has an agent design the graph in a throwaway 
 
 ## Status
 
-**v0.1, early.** The bug-fix flow runs end to end against real activities, and the workflow, projection, activities, validator and CLI are covered by 118 tests. It has passed with real Claude on toy repos. Proven with a real model: a forced review failure; an unforced adversarial-review failure that looped back to build; an unforced verify failure (strict tests hidden from the agent) that looped back to build and then passed; and a planner-designed two-build plan run end to end. Each run used a live dev server and the versioned worker, with gates approved by hand or from the board. Not yet proven: loop caps and `resume` against a real model, three or more builds, and a long run. Feature work has started (`graphtory plan`); a board ships (`graphtory ui`): a live dashboard, and gates can be approved from it or the CLI. Full apps and dream mode are next. See [SPEC.md](SPEC.md) for the design and the open gaps.
+**v0.1, early.** The bug-fix flow runs end to end against real activities, and the workflow, projection, activities, validator and CLI are covered by 126 tests. It has passed with real Claude on toy repos. Proven with a real model: a forced review failure; an unforced adversarial-review failure that looped back to build; an unforced verify failure (strict tests hidden from the agent) that looped back to build and then passed; and a planner-designed two-build plan run end to end. Each run used a live dev server and the versioned worker, with gates approved by hand or from the board. Not yet proven: loop caps and `resume` against a real model, three or more builds, and a long run. Feature work has started (`graphtory plan`); a board ships (`graphtory ui`): a live dashboard, and gates can be approved from it or the CLI. Dream mode has its first slice (`graphtory dream`, a read-only report); the optimizer, replay and auto-revert, and full apps, are next. See [SPEC.md](SPEC.md) for the design and the open gaps.
 
 ## Known limits
 

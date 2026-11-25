@@ -71,12 +71,17 @@ Any agent, model or provider per node. Sandboxed worktree per run. Loop until ap
 
 1. **Task intake**: CLI, GitHub issues or Slack? Pick the first trigger.
 2. **Flaky tests**: detect and quarantine them before they become signals.
-3. **Milestone path**: bug fix, then feature, then full app. What proves each one is done?
+3. **Milestone path**: bug fix, then feature, then full app. A milestone is done when a real model completes it on a repo it has not seen, with checks it cannot read:
+   - **Bug fix** (proven): a vague report, strict tests held outside the worktree; verify fails first time, the run loops back to build, and verify passes.
+   - **Feature** (proven on a toy repo): a planner-designed graph with two or more builds merges, every build commits separately, and the merged repo passes tests that cover the whole request.
+   - **Full app** (not proven): from a one-paragraph brief, a planner-designed graph builds an app that starts, serves its main flow and passes an acceptance suite the agent never saw, with no human edit between plan approval and merge. Needs three or more builds and a long run first.
 4. **Team gates**: route each approval to the right teammate; define solo-mode fallback.
 5. **Self-set PASS**: the planner defines per-task signals, so plan approval must check them.
 6. **Memory schema**: fact, source run, evidence, confidence, superseded_by. Decide who may write facts.
 
 ## Dream mode
+
+_Built so far: `graphtory dream` (steps 1 and 7), a read-only morning report that proposes and changes nothing. Steps 2 to 6 need a locked score to judge a change against, so they are not built._
 
 Self-improvement while idle (overnight); yields to real work.
 
