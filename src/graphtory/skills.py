@@ -9,7 +9,7 @@ import hashlib
 import os
 import re
 
-from graphtory.plan import SkillRef
+from graphtory.plan import GATE_KINDS, SkillRef
 
 MAX_PER_NODE = 3
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
@@ -53,6 +53,37 @@ def add(name: str, text: str) -> str:
 
 def describe() -> list[tuple[str, str]]:
     return [(n, (t.strip().splitlines() or [""])[0].lstrip("# ")[:100]) for n, (_, t) in library().items()]
+
+
+SOUL_MAX = 8000
+
+
+def soul() -> tuple[str, str] | None:
+    """(sha, text) of {home}/SOUL.md, or None when there is none. Optional: no file, no change in behavior."""
+    from graphtory.runner.activities import graphtory_home
+    try:
+        text = open(os.path.join(graphtory_home(), "SOUL.md")).read()
+    except FileNotFoundError:
+        return None
+    if len(text) > SOUL_MAX:
+        raise SkillError(f"SOUL.md is over {SOUL_MAX} characters")
+    return (sha(text), text) if text.strip() else None
+
+
+def pin_soul(plan) -> None:
+    """Pin the soul's sha on every node that runs an agent (not gates, merge or verify, which run no model)."""
+    s = soul()
+    for n in plan.nodes:
+        n.soul = s[0] if s and n.kind not in GATE_KINDS | {"merge", "verify"} else ""
+
+
+def render_soul(want: str) -> str:
+    if not want:
+        return ""
+    s = soul()
+    if not s or s[0] != want:
+        raise SkillError("SOUL.md is missing or changed since the plan was pinned")
+    return f"## Soul (who you are on every step)\n{s[1].strip()}\n\n"
 
 
 def pin(refs: list[SkillRef]) -> list[SkillRef]:

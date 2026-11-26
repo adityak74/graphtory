@@ -52,6 +52,7 @@ def tighten(plan: Plan, test_cmd: str, agent: str) -> Plan:
     for e in plan.edges:
         if e.max_loops is not None:
             e.max_loops = max(1, min(e.max_loops, MAX_LOOPS))
+    skill_lib.pin_soul(plan)
     return plan
 
 
