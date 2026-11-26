@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 NodeKind = Literal["proposal", "context", "plan_gate", "build", "review", "adversarial_review", "pr",
                    "team_review", "merge_gate", "merge", "deploy_gate", "deploy", "monitor", "verify", "custom"]
@@ -15,6 +15,12 @@ class Signal(BaseModel):
     timeout_s: int = 600
 
 
+class SkillRef(BaseModel):
+    """A skill a node uses: a name from the user's library and the sha256 of the text the plan was approved with."""
+    name: str
+    sha: str = ""
+
+
 class Node(BaseModel):
     id: str
     kind: NodeKind
@@ -25,6 +31,12 @@ class Node(BaseModel):
     judge: bool = False
     locked: bool = False
     signals: list[Signal] = []
+    skills: list[SkillRef] = []
+
+    @field_validator("skills", mode="before")
+    @classmethod
+    def _names(cls, v):
+        return [{"name": x} if isinstance(x, str) else x for x in v]
 
 
 class Edge(BaseModel):

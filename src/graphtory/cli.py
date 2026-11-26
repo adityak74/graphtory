@@ -52,6 +52,10 @@ def _parser() -> argparse.ArgumentParser:
     ui = sub.add_parser("ui")
     ui.add_argument("--port", type=int, default=7802)
     sub.add_parser("approver-add").add_argument("name")
+    sa = sub.add_parser("skill-add", help="add a skill (markdown) to the library the planner may attach to nodes")
+    sa.add_argument("name")
+    sa.add_argument("file")
+    sub.add_parser("skill-list")
     dr = sub.add_parser("dream")
     dr.add_argument("--candidate", help="JSON file of template edits; read-only offline evaluation, ships nothing")
     dr.add_argument("--propose", metavar="OUT", help="ask a model for a candidate from the recorded runs; writes OUT, changes nothing")
@@ -273,6 +277,19 @@ def main(argv: list[str] | None = None, client: Client | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.cmd == "mcp":
         return _mcp()
+    if args.cmd == "skill-add":
+        from graphtory import skills
+        try:
+            print(f"{args.name}: {skills.add(args.name, open(args.file).read())}")
+        except (skills.SkillError, OSError) as e:
+            print(e, file=sys.stderr)
+            return 2
+        return 0
+    if args.cmd == "skill-list":
+        from graphtory import skills
+        for n, d in skills.describe():
+            print(f"{n:<24}{skills.library()[n][0][:12]}  {d}")
+        return 0
     if args.cmd == "approver-add":
         return _approver_add(args.name)
     if args.cmd == "ui":

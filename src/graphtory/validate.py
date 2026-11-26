@@ -2,6 +2,8 @@ from collections import Counter
 
 from graphtory.plan import GATE_KINDS, Plan
 
+JUDGE_KINDS = GATE_KINDS | {"review", "adversarial_review", "verify", "merge"}  # nodes that grade or decide take no skills
+
 
 def validate(plan: Plan) -> list[str]:
     errs: list[str] = []
@@ -13,6 +15,10 @@ def validate(plan: Plan) -> list[str]:
         errs.append("edge references unknown node")
     if any(e.max_loops is not None and not 1 <= e.max_loops <= 5 for e in plan.edges):
         errs.append("max_loops must be between 1 and 5")
+    if any(n.skills and n.kind in JUDGE_KINDS for n in plan.nodes):
+        errs.append("judge nodes (review, verify, gates, merge) take no skills")
+    if any(not r.sha for n in plan.nodes for r in n.skills):
+        errs.append("every skill must be pinned by sha")
     if not {"review", "verify"} <= set(kinds.values()):
         errs.append("need at least one review and one verify node")
     if any(n.kind == "verify" and not (n.judge and n.locked and n.signals) for n in plan.nodes):
