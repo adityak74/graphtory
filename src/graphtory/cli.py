@@ -16,6 +16,7 @@ from temporalio.common import VersioningBehavior
 
 from graphtory.mcp_server import build_server
 from graphtory.plan import Plan
+from graphtory import skills as skills_mod
 from graphtory.runner.activities import ACTIVITIES, approval_proof, approvers, db_path, graphtory_home
 from graphtory.runner.workflow import TASK_QUEUE, TaskWorkflow
 from graphtory.templates.bugfix import bugfix_plan
@@ -325,6 +326,11 @@ def main(argv: list[str] | None = None, client: Client | None = None) -> int:
             plan = args.plan = bugfix_plan(uuid.uuid4().hex[:8], args.title, args.test_cmd, args.agent)
         else:
             print("give --plan FILE, or --prompt/--title with --test-cmd", file=sys.stderr)
+            return 2
+        try:
+            skills_mod.pin_soul(plan)
+        except skills_mod.SkillError as e:
+            print(e, file=sys.stderr)
             return 2
         errs = validate(plan)
         if errs:

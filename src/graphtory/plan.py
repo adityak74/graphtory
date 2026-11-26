@@ -32,6 +32,7 @@ class Node(BaseModel):
     locked: bool = False
     signals: list[Signal] = []
     skills: list[SkillRef] = []
+    soul: str = ""  # sha256 of {home}/SOUL.md when the plan was pinned; empty = none
 
     @field_validator("skills", mode="before")
     @classmethod
