@@ -1,0 +1,102 @@
+import asyncio
+import json
+
+import pytest
+
+import graphtory.cli as cli
+import graphtory.planner as P
+import graphtory.runner.activities as A
+from graphtory import skills
+from graphtory.plan import Edge, Node, SkillRef
+from graphtory.plugins import AgentResult
+from graphtory.templates.bugfix import bugfix_plan
+from graphtory.validate import validate
+from test_activities import env, git, req  # noqa: F401  (fixtures)
+from test_planner import Scripted, good, repo  # noqa: F401
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("GRAPHTORY_HOME", str(tmp_path / "home"))
+    return tmp_path / "home"
+
+
+def test_library_pin_drops_unknown_duplicates_and_forged_shas(home):
+    a = skills.add("tdd", "# TDD\nWrite the failing test first.")
+    skills.add("a", "x"), skills.add("b", "x"), skills.add("c", "x")
+    pinned = skills.pin([SkillRef(name="tdd", sha="forged"), SkillRef(name="evil"), SkillRef(name="tdd"),
+                         SkillRef(name="a"), SkillRef(name="b"), SkillRef(name="c")])
+    assert [r.name for r in pinned] == ["tdd", "a", "b"]  # unknown and duplicate dropped, capped at 3
+    assert pinned[0].sha == a != "forged"
+    with pytest.raises(skills.SkillError):
+        skills.add("../x", "y")  # no path tricks
+
+
+def test_render_refuses_a_skill_changed_after_approval(home):
+    skills.add("tdd", "v1")
+    ref = skills.pin([SkillRef(name="tdd")])
+    assert "v1" in skills.render(ref)
+    skills.add("tdd", "v2 (loosened)")
+    with pytest.raises(skills.SkillError, match="changed"):
+        skills.render(ref)
+    with pytest.raises(skills.SkillError):
+        skills.render([SkillRef(name="gone", sha="0")])
+
+
+def test_validator_bans_skills_on_judges_and_unpinned_skills(home):
+    skills.add("tdd", "x")
+    p = bugfix_plan("t", "fix", "pytest")
+    assert validate(p) == []
+    p.node("build").skills = skills.pin([SkillRef(name="tdd")])
+    assert validate(p) == []
+    p.node("build").skills = [SkillRef(name="tdd")]
+    assert any("pinned" in e for e in validate(p))
+    for kind in ("review", "verify", "plan_gate", "merge_gate", "merge"):
+        q = bugfix_plan("t", "fix", "pytest")
+        n = next(n for n in q.nodes if n.kind == kind)
+        n.skills = [SkillRef(name="tdd", sha="s")]
+        assert any("judge nodes" in e for e in validate(q)), kind
+
+
+def test_planner_can_only_attach_library_skills_to_non_judge_nodes(home, monkeypatch, repo):
+    sha = skills.add("tdd", "# TDD\nTest first.")
+
+    def edit(p):
+        for n in p["nodes"]:
+            n["skills"] = ["tdd", "not-in-library", {"name": "tdd", "sha": "forged"}]
+    ad = Scripted([good(edit=edit)])
+    monkeypatch.setattr(P, "load_adapter", lambda name: ad)
+    plan = asyncio.run(P.make_plan(repo, "add multiply", "pytest -q"))
+    for n in plan.nodes:
+        if n.kind in P.JUDGE_KINDS:
+            assert n.skills == [], n.id
+    builds = [n for n in plan.nodes if n.kind == "build"]
+    assert builds and all([(r.name, r.sha) for r in n.skills] == [("tdd", sha)] for n in builds)
+    assert "tdd: TDD" in ad.prompts[0]  # the planner is shown the library
+
+
+def test_run_node_gives_the_agent_the_skill_and_refuses_a_changed_one(env, home, monkeypatch):  # noqa: F811
+    sha = skills.add("tdd", "# TDD\nWrite the failing test first.")
+    seen = []
+
+    class Spy:
+        async def run(self, node, prompt, workdir, mcp_url):
+            seen.append(prompt)
+            return AgentResult("pass", "ok")
+    monkeypatch.setattr(A, "load_adapter", lambda name: Spy())
+    refs = [{"name": "tdd", "sha": sha}]
+    r = asyncio.run(A.run_node(req(env, skills=refs)))
+    assert r["status"] == "pass" and "Skill: tdd" in seen[0] and "failing test first" in seen[0] and seen[0].endswith("p")
+    skills.add("tdd", "# loosened")
+    bad = asyncio.run(A.run_node(req(env, skills=refs, node_id="b2")))
+    assert bad["status"] == "fail" and "changed" in bad["output"] and len(seen) == 1  # the agent never ran
+
+
+def test_cli_skill_add_and_list(home, tmp_path, capsys):
+    f = tmp_path / "s.md"
+    f.write_text("# Careful refactoring\nSmall steps.")
+    assert cli.main(["skill-add", "refactor", str(f)]) == 0
+    assert cli.main(["skill-add", "Bad Name", str(f)]) == 2
+    capsys.readouterr()
+    assert cli.main(["skill-list"]) == 0
+    assert "refactor" in capsys.readouterr().out

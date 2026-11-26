@@ -13,6 +13,7 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from graphtory.plan import Node, Signal
+from graphtory import skills as skill_lib
 from graphtory.plugins import CapExceeded, load_adapter
 from graphtory.projection import Projection
 from graphtory.verify import run_signals
@@ -104,7 +105,12 @@ async def run_node(req: dict) -> dict:
     if nd["kind"] == "merge":
         return await asyncio.to_thread(_merge, repo, run_id)
     node = Node(**nd)
-    key = hashlib.sha256(f"{run_id}|{node.id}|{req.get('visit', 1)}|{node.prompt}".encode()).hexdigest()
+    try:
+        skill_text = skill_lib.render(node.skills)
+    except skill_lib.SkillError as e:  # approved at plan time, changed since: refuse rather than run something nobody approved
+        return {"status": "fail", "output": str(e)}
+    shas = ",".join(r.sha for r in node.skills)
+    key = hashlib.sha256(f"{run_id}|{node.id}|{req.get('visit', 1)}|{node.prompt}|{shas}".encode()).hexdigest()
     p = Projection(db_path())
     try:
         hit = p.cache_get(key)
@@ -114,7 +120,7 @@ async def run_node(req: dict) -> dict:
         try:
             header = (f"Graphtory run_id={run_id} node_id={node.id}. "
                       f"Use the graphtory MCP tools for prior outputs: call get_run_state with run_id=\"{run_id}\".\n\n")
-            res = await load_adapter(node.agent).run(node, header + node.prompt, wt, req["mcp_url"])
+            res = await load_adapter(node.agent).run(node, header + skill_text + node.prompt, wt, req["mcp_url"])
         except CapExceeded as e:
             raise ApplicationError(str(e) or "cap exceeded", type="CapExceeded", non_retryable=True) from e
         err = await asyncio.to_thread(_commit, wt, node.id)

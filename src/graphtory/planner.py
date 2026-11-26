@@ -4,10 +4,11 @@ import subprocess
 import tempfile
 import uuid
 
+from graphtory import skills as skill_lib
 from graphtory.plan import GATE_KINDS, Node, Plan, Signal
 from graphtory.plugins import load_adapter
 from graphtory.templates.bugfix import bugfix_plan
-from graphtory.validate import validate
+from graphtory.validate import JUDGE_KINDS, validate
 
 MAX_LOOPS = 5
 RULES = """You are the planner for Graphtory, an agent task-graph runner. Design the graph that will implement the task
@@ -41,6 +42,7 @@ def tighten(plan: Plan, test_cmd: str, agent: str) -> Plan:
     """The planner chooses the shape; it never chooses what runs on the host."""
     for n in plan.nodes:
         n.signals = []
+        n.skills = [] if n.kind in JUDGE_KINDS else skill_lib.pin(n.skills)  # only the user's skills, only on non-judge nodes
         n.model = n.provider = None  # the planner does not pick which model or endpoint runs a node
         if n.kind not in GATE_KINDS and n.kind != "merge":
             n.agent = agent
@@ -64,6 +66,9 @@ async def make_plan(repo: str, title: str, test_cmd: str, agent: str = "claude",
     try:
         for _ in range(tries):
             prompt = f"{RULES}\n\nExample (the bug-fix graph):\n{shape}\n\nTask: {task or title}\n"
+            if lib := skill_lib.describe():
+                prompt += ("\nSkills you may attach to build, proposal, context, pr or custom nodes by adding a `skills` array of names "
+                           "(never to review, verify, gates or merge):\n" + "\n".join(f"- {n}: {d}" for n, d in lib) + "\n")
             if errors:
                 prompt += f"\nYour previous reply was rejected: {errors}\nFix that and reply with the JSON only.\n"
             res = await load_adapter(agent).run(Node(id="planner", kind="proposal", agent=agent), prompt, work, "http://127.0.0.1:1/mcp")

@@ -21,7 +21,8 @@ Graphtory moves that control flow outside the model. The agent does work inside 
 We do not claim any single mechanism is new. Section 6 lists the closest prior work. This paper offers:
 
 + *One runner that combines* a validated plan contract, user-chosen host-side verification, capped loop-backs that pause for a human, and per-approver HMAC gates that also cover `resume` and `kill`, on a durable workflow engine (Sections 2.1 to 2.7).
-+ *Two specified extensions*, dream mode and dynamic graphs with program nodes, with what is and is not built stated for each (Sections 2.8 and 2.9).
++ *Skills*, named and hash-pinned instruction bundles that change an agent's behavior per node without touching the judges (Section 2.9), built and tested but not measured for effect.
++ *Two specified extensions*, dream mode and dynamic graphs with program nodes, with what is and is not built stated for each (Sections 2.8 and 2.10).
 + *Four small case studies* with a real model (Section 4).
 + *Five defect reports*, three in the validator, one in the sandbox and one in the approval proof, each found by trying to break the system (Section 4.3).
 
@@ -96,13 +97,24 @@ Dream mode is a design for self-improvement while the system is idle (@dreamfig)
   caption: [Dream mode as specified. The score, replay gate, optimizer, adoption, live confirmation, auto-revert and rejection mining are implemented as commands; running them on idle and on real teams' runs is not.],
 ) <dreamfig>
 
+== Skills: same agent, different behavior <skills>
+
+An agent stays the same across nodes, and a *skill* changes how it behaves at one of them. A skill is a markdown file in `{home}/skills/NAME.md`; the directory is the library, and the user's own files are the allowlist (`graphtory skill-add NAME FILE`, `skill-list`). A node carries a `skills` list of (name, sha256) pairs, and the runner puts each skill's text in front of the node's prompt. Skills are text only: they add no tools, permissions or commands. Four rules keep them inside the design.
+
++ *The planner picks names, not authority.* `tighten` keeps only skills that exist in the library, once each and at most three per node, and sets the sha itself from the library, so a forged sha is overwritten. The planner is shown the library's names and first lines and is told which node kinds may take a skill.
++ *Skills are pinned at approval.* The plan stores the sha of the text the human approved at the plan gate. If a skill file changes afterwards, the node returns `fail` with "skill changed since the plan was approved" and the agent never runs. The sha is part of the node's cache key, so an edited skill is never served from an old result.
++ *Judge nodes take no skills.* The validator refuses a skill on `review`, `adversarial_review`, `verify`, any gate, or `merge`, and refuses a skill without a sha.
++ *Skills are not verified by the system.* A skill is instructions to a model, so what it makes the agent do is checked only by the same verify and review nodes as the prompt. They shape the work; they do not change who decides it is done.
+
+*Evidence.* Six tests cover pinning (unknown, duplicate, over-limit and forged-sha entries are dropped), refusing a changed skill, the validator rules for each judge kind, the planner path with a scripted reply that tries to attach skills to every node, the run-time activity (the agent receives the skill text, and a changed skill is refused before the agent runs) and the two commands. With a real model, `graphtory plan` was run on a toy repository with a two-skill library (`test-first`, `minimal-diff`). The planner attached both to `build`, none to any of the ten other nodes, and each carried the library's sha. This shows the mechanism works, not that a skill improves results: we did not measure whether a skill changes pass rates, which would need a baseline run per skill. Dream mode could treat a skill as another edit, scored by live confirmation rather than by the replay simulator that cannot see prompt effects, but that path is not built.
+
 == Dynamic graphs and program nodes <dynamic>
 
 Graphs are already written as code: a planner writes the graph in the Python DSL, it compiles to the JSON plan, the validator checks it, a human approves it, and the runner executes it (@dynfig, top row). That path is built, and Section 2.7 describes the planner.
 
-The specification goes further and lets a node itself be written as code. A *program node* has the agent write a Python program against a typed Graphtory API. A static check validates imports, API use, budget and required events. The program then runs in a sandbox with no network by default, and every call is recorded. Programs that keep passing enter a skills library, and dream mode promotes them into node templates or plugins, which closes the loop (@dynfig, bottom row). The graph can also grow at run time, since the design lets nodes be added through signals while the contract and the locked judge nodes stay fixed.
+The specification goes further and lets a node itself be written as code. A *program node* has the agent write a Python program against a typed Graphtory API. A static check validates imports, API use, budget and required events. The program then runs in a sandbox with no network by default, and every call is recorded. Programs that keep passing enter a library of promoted programs, and dream mode promotes them into node templates or plugins, which closes the loop (@dynfig, bottom row). The graph can also grow at run time, since the design lets nodes be added through signals while the contract and the locked judge nodes stay fixed.
 
-*Built so far:* the plan path (plan as code, compile, validate, approve, run on Temporal). Program nodes, the static check, the skills library and promotion by dream mode are specified and not built, and nothing in Section 4 exercises them.
+*Built so far:* the plan path (plan as code, compile, validate, approve, run on Temporal). Program nodes, the static check, the library of promoted programs and promotion by dream mode are specified and not built, and nothing in Section 4 exercises them.
 
 #figure(
   placement: auto,
@@ -112,7 +124,7 @@ The specification goes further and lets a node itself be written as code. A *pro
 
 = Implementation
 
-Graphtory is Python 3.12 with about 2,000 lines of source and 2,400 lines of tests (164 tests). The runner uses the Temporal Python SDK. The board is a React application served by a stdlib HTTP server over the projection. Its one write is approving or rejecting a waiting gate, protected by a host check, an origin check and a body limit. Agents are plugins behind one small contract; a scripted agent is used in tests and a Claude adapter ships. The command line covers `worker`, `mcp`, `ui`, `plan`, `run`, `show`, `approve`, `reject`, `resume`, `kill`, `approver-add` and `dream`. The last is the read-only report described in @dream.
+Graphtory is Python 3.12 with about 2,100 lines of source and 2,500 lines of tests (170 tests). The runner uses the Temporal Python SDK. The board is a React application served by a stdlib HTTP server over the projection. Its one write is approving or rejecting a waiting gate, protected by a host check, an origin check and a body limit. Agents are plugins behind one small contract; a scripted agent is used in tests and a Claude adapter ships. The command line covers `worker`, `mcp`, `ui`, `plan`, `run`, `show`, `approve`, `reject`, `resume`, `kill`, `approver-add`, `skill-add`, `skill-list` and `dream`. The last is the read-only report described in @dream.
 
 = Evaluation
 
@@ -287,7 +299,7 @@ Everything below was produced by `scripts/paper_metrics.py` (and `scripts/dream_
 - *Full applications are not demonstrated.* The specification defines the bar (an application built from a one-paragraph brief that passes an acceptance suite the agent never saw, with no human edit between plan approval and merge) and we have not met it.
 - *Task intake is the command line only.* A free-text prompt works (Section 2.7), but taking a task from a GitHub or Jira issue or from a chat, and reporting back there, is specified and not built. Issue text is untrusted input to an agent that holds repository credentials, a risk that GitInject @isbarov2026gitinject measures in CI/CD agents; Graphtory's planner runs in a throwaway clone and cannot choose what runs on the host, but we have not tested an issue written to inject instructions. The prompt path has not been run with a real model.
 - *Dream mode is built end to end but untested on real use* (@dream). Histories are stub runs with hand-written rejection reasons, the simulator is an estimate that cannot score prompt edits, live confirmation needs three runs and compares means without a significance test, and with authentication off the adopting user is honour-system. It runs when invoked, not on idle.
-- *Program nodes and the skills library are not built* (@dynamic).
+- *Program nodes and the library of promoted programs are not built* (@dynamic). Node skills are built (@skills), but we have not measured whether a skill changes results.
 - *Merge precedes verify* in the shipped graph, as noted above.
 - Authentication is opt-in, and with it off a gate's `--user` is honour-system.
 
