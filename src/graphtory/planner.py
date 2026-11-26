@@ -41,6 +41,7 @@ def tighten(plan: Plan, test_cmd: str, agent: str) -> Plan:
     """The planner chooses the shape; it never chooses what runs on the host."""
     for n in plan.nodes:
         n.signals = []
+        n.model = n.provider = None  # the planner does not pick which model or endpoint runs a node
         if n.kind not in GATE_KINDS and n.kind != "merge":
             n.agent = agent
         if n.kind == "verify":
