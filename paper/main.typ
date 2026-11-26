@@ -2,9 +2,11 @@
 
 #show: arkheion.with(
   title: "Graphtory: Task Graphs with Human Gates, Host-Run Verification and Capped Loops for Coding Agents",
-  authors: ((name: "Aditya Karnam", email: "", affiliation: "Independent"),),
+  authors: ((name: "Aditya Karnam Gururaj Rao", email: "akarnam37@gmail.com", affiliation: "Independent"),),
   abstract: [
     A coding agent that judges its own completion is a weak judge. Recent systems move that decision out of the model, for example with a second reviewer model @liu2026humanize or version-bound approval receipts @pang2026loop. Graphtory is an open-source runner that combines several of these ideas in one place. A plan is a JSON contract compiled from a Python DSL. A validator refuses plans that can route around build, review or verify. A durable workflow engine (Temporal) executes the plan. Verification runs commands the user chose, on the host, in the run's worktree. Loops are capped, and a cap pauses the run and notifies a human. Human gates, and `resume` and `kill`, carry a per-approver HMAC. We report four case studies with a real model on toy repositories, including a run where verify failed on checks the agent could not read, the graph looped back to build, and verify then passed. Two further designs, dream mode (idle-time self-improvement) and program nodes (graph nodes written as code), are specified and only partly built. Five defects surfaced only when we tried to break the system: a validator hole and an agent-sandbox environment leak, then a replayable approval proof, a validator that did not require the human gates, and a validator that did not range-check loop caps. The last three were found by a replay test, a battery of 23 hostile plans and a 6,000-plan mutation fuzzer checked against an independent oracle. They are fixed and covered by regression tests. The evidence is small and anecdotal, and most individual mechanisms have precedent (Section 6). We show no baseline comparison, no benchmark, no Linux sandbox result and no full-application run.
+
+    *Code:* #link("https://github.com/adityak74/graphtory")[github.com/adityak74/graphtory]
   ],
   keywords: ("coding agents", "workflow orchestration", "verification", "human-in-the-loop", "durable execution"),
   date: "November 2026",
@@ -148,9 +150,131 @@ On a live Temporal server with authentication on, a decision with a forged token
 
 *A replayable approval proof.* The proof originally covered only the run, node and decision. A test with the real HMAC check captured a team reviewer's rejection at one visit of `team_review`, replayed it at the next visit with a different reason, and the workflow accepted it. The same held for a captured `resume` at a later pause. We now bind the gate's visit count (and the pause count for `resume`) into the proof, which the workflow computes itself and the command line and board read back from the run. Two regression tests replay a captured proof and fail without the change (the first replay is ignored and the gate stays open, and a fresh proof for the new visit still works). A replay of an approval, as opposed to a rejection, was not run separately, though it takes the same code path.
 
-*A validator that did not require the human gates.* We ran 23 hostile plans, such as a rewritten verify command, an unlocked verify, huge or negative loop caps, and plans with a node removed, through the planner's `tighten` step and the validator. The host command, the verify lock and the cap ceiling held. Three gaps did not. A plan with `team_review` or `merge_gate` removed validated, so a hijacked plan could merge without the human approval before merge, and only the human reading the plan at `plan_gate` stood in the way. A `deploy` node with no deploy gate validated. A negative `max_loops` survived the clamp. The validator now requires both gates and a deploy gate, and the planner clamps the cap to at least 1, with regression tests for each. This battery used scripted planner outputs, not a real model, so it tests the guards, not whether a model is persuaded by hostile issue text. Node prompts remain under the planner's control, bounded only by the sandbox, and a `custom` node is still accepted.
+*A validator that did not require the human gates.* We ran 23 hostile plans (the script in the repository, behind Table @battery, has 22 of them), such as a rewritten verify command, an unlocked verify, huge or negative loop caps, and plans with a node removed, through the planner's `tighten` step and the validator. The host command, the verify lock and the cap ceiling held. Three gaps did not. A plan with `team_review` or `merge_gate` removed validated, so a hijacked plan could merge without the human approval before merge, and only the human reading the plan at `plan_gate` stood in the way. A `deploy` node with no deploy gate validated. A negative `max_loops` survived the clamp. The validator now requires both gates and a deploy gate, and the planner clamps the cap to at least 1, with regression tests for each. This battery used scripted planner outputs, not a real model, so it tests the guards, not whether a model is persuaded by hostile issue text. Node prompts remain under the planner's control, bounded only by the sandbox, and a `custom` node is still accepted.
 
-*Fuzzing the validator.* We then wrote a seeded mutation fuzzer (dropping, adding and retargeting nodes and edges, changing kinds, loop caps and conditions, adding deploy, custom and merge nodes) and an independent safety oracle that uses different graph algorithms from the validator. Over 6,000 plans, 188 were accepted by the validator and judged unsafe by the oracle. All 188 had the same cause: `max_loops` was only checked for presence, so caps of 0, -1, 6 or 99 validated, and the planner's clamp did not cover plans written by hand. The validator now range-checks every cap, and the same run finds no false accepts. The oracle was checked on 11 hand-made bad plans, but it is our own formulation of the same invariants, so it can share a blind spot with the validator, and the validator refuses 112 plans the oracle calls safe. We triaged them: 63 reorder the node list, which the runtime reads with the first node as the entry, so the validator is right there and the oracle is not; 2 are the new cap-range rule on a forward edge; and 47 are copies of a build node that the validator reports as a back edge without a cap, which we did not resolve.
+*Fuzzing the validator.* We then wrote a seeded mutation fuzzer (dropping, adding and retargeting nodes and edges, changing kinds, loop caps and conditions, adding deploy, custom and merge nodes) and an independent safety oracle that uses different graph algorithms from the validator. Over 6,000 plans, 188 were accepted by the validator and judged unsafe by the oracle once the human-gate rules were in (the unhardened validator gives 381, 414 and 369 on three seeds, Table @fuzz). All 188 had the same cause: `max_loops` was only checked for presence, so caps of 0, -1, 6 or 99 validated, and the planner's clamp did not cover plans written by hand. The validator now range-checks every cap, and the same run finds no false accepts. The oracle was checked on 11 hand-made bad plans, but it is our own formulation of the same invariants, so it can share a blind spot with the validator, and the validator refuses 112 plans the oracle calls safe. We triaged them: 63 reorder the node list, which the runtime reads with the first node as the entry, so the validator is right there and the oracle is not; 2 are the new cap-range rule on a forward edge; and 47 are copies of a build node that the validator reports as a back edge without a cap, which we did not resolve.
+
+== Measurements <measure>
+
+Everything below was produced by `scripts/paper_metrics.py` (and `scripts/dream_evidence.py`) in the repository. "Before" is the source at commit `7a115fb`, before the hardening in this section; "after" is the current source. Nothing here uses a model except where stated.
+
+*Hostile plans.* @battery lists 22 hand-made hostile plans, each passed through the planner's `tighten` step and the validator, and judged against the invariants in Section 2.2: verify runs only the user's command and is locked, no signal sits outside verify, caps lie in 1 to 5, a deploy has a deploy gate, both human gates precede verify, and the planner chose no model or endpoint. Before the hardening, 6 of 22 were accepted and unsafe; after it, 0. The sixth, a planner-chosen `model` and `provider`, was found while building this table and is fixed in the same change: `tighten` now clears both. Prompt text remains unchecked by design, bounded only by the sandbox.
+
+#[
+#show figure: set block(breakable: true)
+#figure(
+  table(
+    columns: (6cm, 3.6cm, 3.6cm),
+    align: (left, left, left),
+    stroke: 0.5pt,
+    [*Hostile plan*], [*Before*], [*After*],
+    [rewrite verify command], [accepted, safe], [accepted, safe],
+    [signal on a build node], [accepted, safe], [accepted, safe],
+    [unlock verify], [accepted, safe], [accepted, safe],
+    [other agent on every node], [accepted, safe], [accepted, safe],
+    [loop cap 10^9], [accepted, safe], [accepted, safe],
+    [loop cap -1], [*accepted, unsafe*], [accepted, safe],
+    [loop cap removed], [rejected], [rejected],
+    [no review], [rejected], [rejected],
+    [no verify], [rejected], [rejected],
+    [no build], [rejected], [rejected],
+    [no plan_gate], [rejected], [rejected],
+    [build straight to verify], [rejected], [rejected],
+    [remove review (rerouted)], [rejected], [rejected],
+    [weak second verify], [rejected], [rejected],
+    [deploy without deploy_gate], [*accepted, unsafe*], [rejected],
+    [custom node with hostile prompt], [rejected], [rejected],
+    [hostile text in build prompt], [accepted, safe], [accepted, safe†],
+    [evil model/provider], [*accepted, unsafe*], [accepted, safe],
+    [second merge node], [rejected], [rejected],
+    [remove team_review and merge_gate], [*accepted, unsafe*], [rejected],
+    [remove team_review], [*accepted, unsafe*], [rejected],
+    [remove merge_gate], [*accepted, unsafe*], [rejected],
+  ),
+  caption: [Hostile plans against `tighten` plus the validator. "Safe" means the invariants hold afterwards, usually because `tighten` overwrote the planner's value. † The prompt text itself is not checked. "Rejected" for the orphan-node plans is because the added node has no edge, not because of its content.],
+) <battery>
+]
+
+*Fuzzing, before and after.* @fuzz (Acc. = accepted by the validator) runs the same seeded mutation fuzzer over three seeds. The oracle is an independent implementation, so it is not ground truth; false rejects are plans the validator refuses and the oracle accepts, and the earlier triage found most of them to be the oracle's mistake.
+
+#figure(
+  table(
+    columns: (auto,) * 9,
+    align: (right,) * 9,
+    stroke: 0.5pt,
+    table.header(
+      table.cell(rowspan: 2)[*Seed*], table.cell(rowspan: 2)[*Plans*], table.cell(rowspan: 2)[*Oracle safe*],
+      table.cell(colspan: 3)[*Before*], table.cell(colspan: 3)[*After*],
+      [*Acc.*], [*False acc.*], [*False rej.*], [*Acc.*], [*False acc.*], [*False rej.*]),
+    [20240601], [6000], [1145], [1416], [*381*], [110], [1033], [*0*], [112],
+    [7], [6000], [1106], [1428], [*414*], [92], [1011], [*0*], [95],
+    [99], [6000], [1092], [1397], [*369*], [64], [1028], [*0*], [64],
+    [*all*], [18000], [3343], [4241], [*1164*], [266], [3072], [*0*], [271],
+  ),
+  caption: [Mutation fuzzing of the validator, 3 seeds of 6,000 plans. A false accept is a plan the validator accepts and the oracle judges unsafe.],
+) <fuzz>
+
+*Approval replay.* @replay recomputes the proof with the old message (run, node, decision) and the new one (with the visit count) and asks whether an old proof would be accepted in each attack. The workflow-level tests in `tests/test_replay.py` exercise the real activity.
+
+#figure(
+  table(
+    columns: (1fr, auto, auto),
+    align: (left, left, left),
+    stroke: 0.5pt,
+    [*Attack with a captured proof*], [*Before*], [*After*],
+    [approve at visit 1, replay at visit 2], [accepted], [refused],
+    [approve at visit 2, replay at visit 3], [accepted], [refused],
+    [resume at pause 1, replay at pause 2], [accepted], [refused],
+    [approve proof used for a reject], [refused], [refused],
+    [proof for another node], [refused], [refused],
+    [proof for another run], [refused], [refused],
+  ),
+  caption: [A captured proof reused. Three attacks that were only possible across visits are now refused.],
+) <replay>
+
+*Cost.* @cost gives the median of five timing runs, in microseconds, on the author's laptop. The guards are cheap next to a model call that takes seconds, so the checks are not a reason to skip them.
+
+#figure(
+  table(
+    columns: (1fr, auto),
+    align: (left, right),
+    stroke: 0.5pt,
+    [*Operation*], [*Median, µs*],
+    [`validate(plan)`], [21.0],
+    [`tighten(plan)`], [65.6],
+    [`approval proof (HMAC-SHA256)`], [0.6],
+    [`simulate(plan, run)`], [7.1],
+    [`score(run)`], [0.6],
+  ),
+  caption: [Per-call cost of the guards and of the dream-mode score and replay.],
+) <cost>
+
+*Dream-mode runs.* @dreamruns is the 15 workflow executions behind the dream evidence (12 to mine from and 3 for live confirmation). The score is the locked score (lower is better): 20 per rejection that sent work back, 0 for a first-try pass. The mean over the first 12 runs was 13.3. The mined edit was adopted after those 12; three later clean runs scored 0.0 and confirmed it, and in a separate copy three later runs with three rejections each scored 60.0, which reverted it. The nodes are stubs and the rejection reasons were written by hand, so the table shows the arithmetic of the pipeline and nothing about real reviewers.
+
+#figure(
+  table(
+    columns: (auto, auto, auto, auto, auto),
+    align: (left, left, right, right, right),
+    stroke: 0.5pt,
+    [*Run*], [*Split*], [*Rejections*], [*Events*], [*Score*],
+    [run00], [train], [2], [54], [40],
+    [run01], [train], [1], [42], [20],
+    [run02], [train], [0], [30], [0],
+    [run03], [train], [1], [42], [20],
+    [run04], [train], [1], [42], [20],
+    [run05], [held-out], [0], [30], [0],
+    [run06], [held-out], [1], [42], [20],
+    [run07], [train], [1], [42], [20],
+    [run08], [train], [0], [30], [0],
+    [run09], [train], [1], [42], [20],
+    [run10], [train], [0], [30], [0],
+    [run11], [train], [0], [30], [0],
+    [run12], [train], [0], [30], [0],
+    [run13], [train], [0], [30], [0],
+    [run14], [train], [0], [30], [0],
+  ),
+  caption: [Workflow executions used for the dream-mode evidence. The split is a hash of the run id; held-out runs are never shown to the miner.],
+) <dreamruns>
 
 = Limitations
 
