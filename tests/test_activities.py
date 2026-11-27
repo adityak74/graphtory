@@ -83,7 +83,8 @@ def test_commit_merge_and_sandbox(env, monkeypatch):
     monkeypatch.setattr(A, "load_adapter", lambda name: Writer())
     run(A.run_node, req(env))
     wt = str(env / ".graphtory/worktrees/r1")
-    assert Writer.seen == [(wt, "http://mcp")]
+    assert [(w, u.split("?")[0]) for w, u in Writer.seen] == [(wt, "http://mcp")]
+    assert "run=r1&token=" in Writer.seen[0][1]  # the agent gets a per-run url
     assert os.environ["GRAPHTORY_DB"] not in str(Writer.seen)
     assert "graphtory: build" in git("log", "--format=%s", cwd=wt)
     assert "new.txt" in git("show", "--stat", "HEAD", cwd=wt)

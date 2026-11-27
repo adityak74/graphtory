@@ -12,6 +12,7 @@ import sys
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from graphtory.mcp_server import scoped_url
 from graphtory.plan import Node, Signal
 from graphtory import skills as skill_lib
 from graphtory.plugins import CapExceeded, load_adapter
@@ -168,7 +169,8 @@ async def run_node(req: dict) -> dict:
         try:
             header = (f"Graphtory run_id={run_id} node_id={node.id}. "
                       f"Use the graphtory MCP tools for prior outputs: call get_run_state with run_id=\"{run_id}\".\n\n")
-            res = await load_adapter(node.agent).run(node, header + skill_text + node.prompt, wt, req["mcp_url"])
+            res = await load_adapter(node.agent).run(node, header + skill_text + node.prompt, wt,
+                                                                    scoped_url(req["mcp_url"], graphtory_home(), run_id))
         except CapExceeded as e:
             raise ApplicationError(str(e) or "cap exceeded", type="CapExceeded", non_retryable=True) from e
         err = await asyncio.to_thread(_commit, wt, node.id)
@@ -199,13 +201,35 @@ async def run_verify(req: dict) -> dict:
     return {"status": "pass" if ok else "fail", "results": [dataclasses.asdict(r) for r in results]}
 
 
+def _auth_required() -> bool:
+    return os.environ.get("GRAPHTORY_REQUIRE_AUTH") == "1" or os.path.exists(os.path.join(graphtory_home(), "require_auth"))
+
+
+_warned = False
+
+
 def approvers() -> dict | None:
-    """name -> token from {home}/approvers.json, or None when gate authentication is off."""
+    """name -> token from {home}/approvers.json, or None when gate authentication is off.
+    With auth required (GRAPHTORY_REQUIRE_AUTH=1 or {home}/require_auth), a missing/unreadable/empty file gives {}: nobody approves."""
+    global _warned
+    keys = None
     try:
         with open(os.path.join(graphtory_home(), "approvers.json")) as f:
-            return json.load(f)
+            keys = json.load(f)
     except FileNotFoundError:
-        return None
+        pass
+    except (OSError, ValueError):
+        if not _auth_required():
+            raise
+    if isinstance(keys, dict) and keys:
+        return keys
+    if not _auth_required():
+        return keys if isinstance(keys, dict) else None
+    if not _warned:
+        _warned = True
+        log.error("gate authentication is required but %s/approvers.json is missing, empty or unreadable: refusing all approvals",
+                  graphtory_home())
+    return {}
 
 
 def approval_proof(token: str, run_id: str, node: str, decision: str, n: int = 0) -> str:

@@ -121,12 +121,24 @@ def test_guard_hook_denies_outside_and_allows_inside(tmp_path):
     assert asyncio.run(hook({"tool_input": {"file_path": "a.py"}}, "id", None)) == {}
 
 
-def test_agent_env_blanks_host_secrets_but_not_its_own_login(monkeypatch):
+def test_agent_env_is_an_allowlist(monkeypatch):
     from graphtory.adapters.claude import build_options
-    for k, v in {"GOOGLE_AI_API_KEY": "g", "MY_DB_PASSWORD": "p", "GITHUB_TOKEN": "t", "ANTHROPIC_API_KEY": "a",
-                 "CLAUDE_CODE_OAUTH_TOKEN": "o", "PATH": "/bin"}.items():
+    for k, v in {"GOOGLE_AI_API_KEY": "g", "MY_DB_PASSWORD": "p", "GITHUB_TOKEN": "t", "AWS_ACCESS": "x", "SOME_OTHER": "y",
+                 "ANTHROPIC_API_KEY": "a", "CLAUDE_CODE_OAUTH_TOKEN": "o", "PATH": "/bin", "LC_ALL": "C", "EXTRA_OK": "e"}.items():
         monkeypatch.setenv(k, v)
+    monkeypatch.setenv("GRAPHTORY_AGENT_ENV_ALLOW", "EXTRA_OK")
     env = build_options(Node(id="b", kind="build", agent="claude"), "/tmp/w", "http://x").env
-    assert all(env[k] == "" for k in ("GOOGLE_AI_API_KEY", "MY_DB_PASSWORD", "GITHUB_TOKEN"))
-    assert not {"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "PATH"} & set(env)  # left alone: the agent logs in with them
+    assert all(env[k] == "" for k in ("GOOGLE_AI_API_KEY", "MY_DB_PASSWORD", "GITHUB_TOKEN", "AWS_ACCESS", "SOME_OTHER"))
+    assert not {"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "PATH", "LC_ALL", "EXTRA_OK"} & set(env)  # allowed: left alone
     assert env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1"                          # and its shell subprocesses lose them
+
+
+def test_adapter_refuses_non_darwin_unless_overridden(monkeypatch):
+    from graphtory.adapters.claude import build_options
+    node = Node(id="b", kind="build", agent="claude")
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.delenv("GRAPHTORY_SANDBOX_UNTESTED_OK", raising=False)
+    with pytest.raises(RuntimeError, match="only been verified on macOS"):
+        build_options(node, "/tmp/w", "http://x")
+    monkeypatch.setenv("GRAPHTORY_SANDBOX_UNTESTED_OK", "1")
+    build_options(node, "/tmp/w", "http://x")
