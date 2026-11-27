@@ -1,5 +1,6 @@
 import os
 import re
+import sys
 
 from graphtory.plugins import AgentResult, CapExceeded, parse_verdict
 
@@ -57,20 +58,28 @@ def _guard(workdir: str):
     return hook
 
 
-_SECRET = re.compile(r"TOKEN|KEY|SECRET|PASSW|CREDENTIAL", re.I)
-_LOGIN = re.compile(r"^(ANTHROPIC_|CLAUDE_CODE_)")  # the agent process itself logs in with these
+# The agent process gets only these (plus GRAPHTORY_AGENT_ENV_ALLOW); everything else on the host is blanked.
+_ALLOW = re.compile(r"^(PATH|HOME|LANG|LC_.*|TERM|TMPDIR|ANTHROPIC_.*|CLAUDE_CODE_.*)$")
 
 
 def _env() -> dict:
-    """The SDK merges this over the host environment, so a secret is hidden by overriding it with ''."""
-    hidden = {k: "" for k in os.environ if _SECRET.search(k) and not _LOGIN.match(k)}
+    """The SDK merges this over the host environment, so a variable is hidden by overriding it with ''."""
+    extra = {n.strip() for n in os.environ.get("GRAPHTORY_AGENT_ENV_ALLOW", "").split(",") if n.strip()}
+    hidden = {k: "" for k in os.environ if not _ALLOW.match(k) and k not in extra}
     # the login variables stay for the agent process; this flag strips them from the shell commands it runs
     return {**hidden, "GRAPHTORY_DB": "", "GRAPHTORY_HOME": "", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}
+
+
+def _require_tested_platform() -> None:
+    if sys.platform != "darwin" and os.environ.get("GRAPHTORY_SANDBOX_UNTESTED_OK") != "1":
+        raise RuntimeError(f"the Claude adapter's sandbox has only been verified on macOS (Seatbelt); this is {sys.platform}. "
+                           "Set GRAPHTORY_SANDBOX_UNTESTED_OK=1 to run without that assurance.")
 
 
 def build_options(node, workdir, mcp_url):
     from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
 
+    _require_tested_platform()
     # The SDK sandbox confines Bash (writes to the worktree, no host reads, no network); it does not cover the
     # file tools, so a PreToolUse hook denies those outside the worktree. Seatbelt-tested on macOS only.
     return ClaudeAgentOptions(

@@ -16,6 +16,42 @@ def test_authentication_is_off_without_an_approvers_file(tmp_path, monkeypatch):
     assert check("anyone", "") is True
 
 
+def test_require_auth_env_refuses_without_an_approvers_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("GRAPHTORY_HOME", str(tmp_path))
+    monkeypatch.setenv("GRAPHTORY_REQUIRE_AUTH", "1")
+    assert check("anyone", "") is False
+
+
+def test_require_auth_marker_refuses_empty_or_unreadable_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("GRAPHTORY_HOME", str(tmp_path))
+    monkeypatch.delenv("GRAPHTORY_REQUIRE_AUTH", raising=False)
+    (tmp_path / "require_auth").write_text("")
+    assert check("anyone", "") is False                                    # missing
+    (tmp_path / "approvers.json").write_text("{}")
+    assert check("anyone", "") is False                                    # empty
+    (tmp_path / "approvers.json").write_text("{not json")
+    assert check("anyone", "") is False                                    # corrupt
+
+
+def test_approver_add_arms_the_marker_so_deleting_the_file_cannot_disable_auth(tmp_path, monkeypatch):
+    monkeypatch.setenv("GRAPHTORY_HOME", str(tmp_path))
+    monkeypatch.delenv("GRAPHTORY_REQUIRE_AUTH", raising=False)
+    assert cli.main(["approver-add", "bob"]) == 0
+    assert (tmp_path / "require_auth").exists()
+    os.remove(tmp_path / "approvers.json")
+    assert check("bob", "") is False
+
+
+def test_concurrent_approver_adds_lose_nothing(tmp_path):
+    import subprocess, sys
+    env = {**os.environ, "GRAPHTORY_HOME": str(tmp_path)}
+    ps = [subprocess.Popen([sys.executable, "-c", f"import graphtory.cli as c; c.main(['approver-add','u{i}'])"],
+                           env=env, stdout=subprocess.DEVNULL) for i in range(8)]
+    assert all(p.wait() == 0 for p in ps)
+    assert sorted(json.loads((tmp_path / "approvers.json").read_text())) == sorted(f"u{i}" for i in range(8))
+    assert oct(os.stat(tmp_path / "approvers.json").st_mode & 0o777) == "0o600"
+
+
 def test_proof_must_match_user_run_node_and_decision(tmp_path, monkeypatch):
     monkeypatch.setenv("GRAPHTORY_HOME", str(tmp_path))
     (tmp_path / "approvers.json").write_text(json.dumps({"bob": "tok-bob", "carol": "tok-carol"}))
