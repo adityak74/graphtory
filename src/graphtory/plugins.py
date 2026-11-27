@@ -12,10 +12,17 @@ from graphtory.plan import Node
 class AgentResult:
     status: Literal["pass", "fail", "approved", "rejected"]
     output: str
+    cost_usd: float = 0.0  # what the SDK reported for this call; 0 when unknown
 
 
 class CapExceeded(Exception):
-    """Budget or SDK credit cap hit."""
+    """Budget or SDK credit cap hit. A human must resume the run."""
+    kind = "cap"
+
+
+class RateLimited(CapExceeded):
+    """429 / rate limit: transient, the workflow waits and retries on its own before pausing for a human."""
+    kind = "rate_limit"
 
 
 class AgentAdapter(Protocol):
@@ -50,7 +57,9 @@ class FakeAdapter:
         status = script[i] if i < len(script) else "pass"
         if status == "cap":
             raise CapExceeded(node.id)
-        return AgentResult(status, f"fake:{node.id}")
+        if status == "rate":
+            raise RateLimited(node.id)
+        return AgentResult(status, f"fake:{node.id}", float(os.environ.get("GRAPHTORY_FAKE_COST") or 0))
 
 
 def load_adapter(name: str) -> AgentAdapter:
