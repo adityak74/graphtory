@@ -18,9 +18,10 @@ class Stubs:
         self.script = {k: list(v) for k, v in (script or {}).items()}
         self.notify_fails = notify_fails
         self.seen, self.events, self.notes = [], [], []
+        self.verified: list[dict] = []  # every verify_approval request
         self.proofs: dict[str, bool] = {}  # user -> does their proof verify (default: yes)
 
-    def acts(self):
+    def acts(self, only=None):
         @activity.defn(name="run_node")
         async def run_node(req: dict) -> dict:
             nid = req["node"]["id"]
@@ -38,6 +39,7 @@ class Stubs:
 
         @activity.defn(name="verify_approval")
         async def verify_approval(req: dict) -> bool:
+            self.verified.append(req)
             return self.proofs.get(req["user"], True)
 
         @activity.defn(name="record_event")
@@ -50,7 +52,7 @@ class Stubs:
             if self.notify_fails:
                 raise ApplicationError("smtp down", non_retryable=True)
 
-        return [run_node, run_verify, verify_approval, record_event, notify]
+        return [a for a in (run_node, run_verify, verify_approval, record_event, notify) if only is None or a.__name__ in only]
 
     def types(self):
         return [e["type"] for e in self.events]

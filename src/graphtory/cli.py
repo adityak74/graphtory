@@ -11,6 +11,8 @@ import uuid
 from importlib import metadata
 
 from temporalio.client import Client
+from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.common import WorkflowIDReusePolicy
 from temporalio.worker import Worker, WorkerDeploymentConfig, WorkerDeploymentVersion
 from temporalio.common import VersioningBehavior
 
@@ -19,7 +21,7 @@ from graphtory.plan import Plan
 from graphtory import skills as skills_mod
 from graphtory.runner.activities import ACTIVITIES, approval_proof, approvers, db_path, graphtory_home
 from graphtory.runner.workflow import TASK_QUEUE, TaskWorkflow
-from graphtory.templates.bugfix import bugfix_plan
+from graphtory.templates.bugfix import bugfix_plan, new_task_id
 from graphtory.validate import validate
 
 
@@ -29,6 +31,19 @@ def _user() -> str:
 
 
 def _build_id() -> str:
+    """Worker deployment build id: $GRAPHTORY_BUILD_ID, else git short sha of the source tree, else package version, else "dev".
+    To deploy a new version: start new workers with a new build id (set GRAPHTORY_BUILD_ID, or just a new commit), then make it
+    current with `temporal worker deployment set-current-version --deployment-name graphtory --build-id <id>`. Running
+    workflows are PINNED to the version they started on, so old workers must stay up until those runs drain. (No ramping here.)"""
+    if v := os.environ.get("GRAPHTORY_BUILD_ID"):
+        return v
+    src = os.path.dirname(os.path.abspath(__file__))
+    try:
+        r = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=src, capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    except OSError:  # no git binary
+        pass
     try:
         return metadata.version("graphtory")
     except metadata.PackageNotFoundError:
@@ -89,6 +104,7 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--agent", default="claude", choices=["claude", "fake"])
     r.add_argument("--solo", action="store_true")
     r.add_argument("--build-queue", default="", help="run verify on this task queue (a build pool) instead of the agent worker")
+    r.add_argument("--control-queue", default="", help="route record_event/verify_approval/notify to this task queue so heavy agent turns cannot starve them")
     for name in ("show", "resume"):
         sub.add_parser(name).add_argument("run_id")
     a = sub.add_parser("approve")
@@ -112,9 +128,15 @@ async def _amain(args, client: Client | None) -> int:
     elif cmd == "run":
         plan = args.plan
         wid = f"graphtory-{plan.task_id}"
-        await client.start_workflow(
-            TaskWorkflow.run, args=[plan.model_dump_json(), _user(), args.solo, os.path.abspath(args.repo),
-                                    "http://127.0.0.1:7801/mcp", args.build_queue], id=wid, task_queue=TASK_QUEUE)
+        try:
+            await client.start_workflow(
+                TaskWorkflow.run, args=[plan.model_dump_json(), _user(), args.solo, os.path.abspath(args.repo),
+                                        "http://127.0.0.1:7801/mcp", args.build_queue, args.control_queue],
+                id=wid, task_queue=TASK_QUEUE, id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE)
+        except WorkflowAlreadyStartedError:
+            print(f"run id {plan.task_id} already exists (finished or running); ids are never reused. "
+                  f"Use a different task_id in the plan.", file=sys.stderr)
+            return 2
         print(wid)
     elif cmd == "show":
         h = client.get_workflow_handle(args.run_id)
@@ -333,7 +355,7 @@ def main(argv: list[str] | None = None, client: Client | None = None) -> int:
                 print(e, file=sys.stderr)
                 return 2
         elif args.title and args.test_cmd:
-            plan = args.plan = bugfix_plan(uuid.uuid4().hex[:8], args.title, args.test_cmd, args.agent)
+            plan = args.plan = bugfix_plan(new_task_id(), args.title, args.test_cmd, args.agent)
         else:
             print("give --plan FILE, or --prompt/--title with --test-cmd", file=sys.stderr)
             return 2
