@@ -2,7 +2,7 @@ import os
 import re
 import sys
 
-from graphtory.plugins import AgentResult, CapExceeded, parse_verdict
+from graphtory.plugins import AgentResult, CapExceeded, RateLimited, parse_verdict
 
 REVIEW_KINDS = {"review", "adversarial_review"}
 SUFFIX = "\n\nEnd your reply with a final line exactly `VERDICT: PASS` or `VERDICT: FAIL`."
@@ -17,21 +17,24 @@ def to_result(review: bool, messages) -> AgentResult:
     for m in messages:
         if isinstance(m, AssistantMessage):
             # Cap mapping. rate_limit / 429 may be transient; they fail safe by pausing.
-            if m.error in ("billing_error", "rate_limit"):
+            if m.error == "rate_limit":
+                raise RateLimited(m.error)
+            if m.error == "billing_error":
                 raise CapExceeded(m.error)
             texts += [b.text for b in m.content if isinstance(b, TextBlock)]
         elif isinstance(m, ResultMessage):
             final = m
             if m.subtype == "error_max_budget_usd":
-                raise CapExceeded(m.subtype)
+                raise CapExceeded(f"node budget exceeded ({m.subtype}, ${m.total_cost_usd or 0:.2f} spent)")
             if m.api_error_status == 429:
-                raise CapExceeded(f"http {m.api_error_status}")
+                raise RateLimited(f"http {m.api_error_status}")
     out = "\n".join(texts)
     if final is None:
         return AgentResult("fail", out or "no result message from SDK")
+    cost = final.total_cost_usd or 0.0
     if final.is_error:
-        return AgentResult("fail", out or "; ".join(final.errors or []) or final.result or final.subtype)
-    return AgentResult(parse_verdict(out) if review else "pass", out)
+        return AgentResult("fail", out or "; ".join(final.errors or []) or final.result or final.subtype, cost)
+    return AgentResult(parse_verdict(out) if review else "pass", out, cost)
 
 
 def outside(workdir: str, tool_input: dict) -> str | None:
@@ -82,7 +85,10 @@ def build_options(node, workdir, mcp_url):
     _require_tested_platform()
     # The SDK sandbox confines Bash (writes to the worktree, no host reads, no network); it does not cover the
     # file tools, so a PreToolUse hook denies those outside the worktree. Seatbelt-tested on macOS only.
+    # env-only on purpose: a plan (and so the planner) cannot raise the per-node dollar cap
+    budget = float(os.environ.get("GRAPHTORY_NODE_BUDGET_USD") or 0) or None
     return ClaudeAgentOptions(
+        max_budget_usd=budget,
         cwd=workdir,
         model=node.model,
         permission_mode="acceptEdits",
@@ -103,7 +109,6 @@ class ClaudeAdapter:
         from claude_agent_sdk import query
 
         review = node.kind in REVIEW_KINDS
-        # ponytail: max_budget_usd not wired yet (Node has no budget field); error_max_budget_usd mapping is inert until it is.
         options = build_options(node, workdir, mcp_url)
         msgs = [m async for m in query(prompt=prompt + (SUFFIX if review else ""), options=options)]
         return to_result(review, msgs)
