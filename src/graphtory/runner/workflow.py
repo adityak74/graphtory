@@ -39,6 +39,7 @@ class TaskWorkflow:
         self.ignored_n = 0
         self.control_queue = ""
         self.steps = 0
+        self.repo = "."
         self.requester, self.solo, self.run_id = "", False, ""  # set in run(); defaults guard early signals
 
     @workflow.run
@@ -50,7 +51,7 @@ class TaskWorkflow:
         self.nodes = {n.id: n for n in plan.nodes}
         self.edges = list(plan.edges)
         self.requester, self.solo, self.control_queue = requester, solo, control_queue
-        self.run_id = workflow.info().workflow_id
+        self.run_id, self.repo = workflow.info().workflow_id, repo
         visits: dict[str, int] = {}
         if carry:
             visits, nid = dict(carry["visits"]), carry["nid"]
@@ -170,6 +171,12 @@ class TaskWorkflow:
     async def _finish(self, status: str) -> str:
         self._emit("run_finished", None, {"status": status})
         await self._flush()
+        try:  # best-effort: drop the worktree, delete merged branches
+            await workflow.execute_activity("cleanup_run", args=[self.repo, self.run_id, status],
+                                            start_to_close_timeout=_SHORT, retry_policy=RetryPolicy(maximum_attempts=1),
+                                            **self._ctl)
+        except ActivityError:
+            pass
         return status
 
     @property
