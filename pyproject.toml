@@ -31,6 +31,9 @@ graphtory = "graphtory.cli:main"
 [project.entry-points."graphtory.agents"]
 fake = "graphtory.plugins:FakeAdapter"
 claude = "graphtory.adapters.claude:ClaudeAdapter"
+opencode = "graphtory.adapters.cli:OpencodeAdapter"
+agy = "graphtory.adapters.cli:AntigravityAdapter"
+codex = "graphtory.adapters.cli:CodexAdapter"
 
 [build-system]
 requires = ["hatchling"]
