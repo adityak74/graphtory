@@ -11,6 +11,11 @@ TASK_QUEUE = "graphtory"
 SELF_GUARDED = {"team_review", "merge_gate"}
 _SHORT = timedelta(seconds=30)
 _RETRY3 = RetryPolicy(maximum_attempts=3)
+_HEARTBEAT = timedelta(seconds=60)  # activities beat every ~15s; a dead worker is noticed in a minute, not an hour
+MAX_IGNORED_EVENTS = 50              # per run: past this, ignored decisions are dropped (one summary event)
+MAX_EDGE_PAUSES = 3                  # per loop edge: the hard ceiling on human "resume"s
+MAX_SEEN = 1000                      # dedupe memory carried across continue-as-new
+CAN_AFTER: int | None = None         # tests: force continue-as-new after this many nodes (None = only when Temporal suggests)
 
 
 @workflow.defn
@@ -29,20 +34,46 @@ class TaskWorkflow:
         self.pause_n = 0                   # times the run has paused: bound into the resume proof
         self.pending: list[tuple[str, str | None, dict]] = []  # events queued by signal handlers
         self.seq = 0
+        self.edge_pauses: dict[str, int] = {}
+        self.seen: set[tuple] = set()      # decisions already handled: a repeated identical signal costs nothing
+        self.ignored_n = 0
+        self.control_queue = ""
+        self.steps = 0
         self.requester, self.solo, self.run_id = "", False, ""  # set in run(); defaults guard early signals
 
     @workflow.run
     async def run(self, plan_json: str, requester: str, solo: bool = False, repo: str = ".",
-                  mcp_url: str = "http://127.0.0.1:7801/mcp", build_queue: str = "") -> str:
+                  mcp_url: str = "http://127.0.0.1:7801/mcp", build_queue: str = "", control_queue: str = "",
+                  carry: dict | None = None) -> str:
+        """carry = state handed over by continue-as-new (plan_json is then the *current* plan, add_node splices included)."""
         plan = Plan.model_validate_json(plan_json)
         self.nodes = {n.id: n for n in plan.nodes}
         self.edges = list(plan.edges)
-        self.requester, self.solo = requester, solo
+        self.requester, self.solo, self.control_queue = requester, solo, control_queue
         self.run_id = workflow.info().workflow_id
         visits: dict[str, int] = {}
-        self._emit("run_started", None, {"plan": plan_json, "requester": requester})
-        nid = plan.nodes[0].id
+        if carry:
+            visits, nid = dict(carry["visits"]), carry["nid"]
+            self.loops, self.gate_n, self.pause_n = dict(carry["loops"]), dict(carry["gate_n"]), carry["pause_n"]
+            self.seq, self.edge_pauses, self.ignored_n = carry["seq"], dict(carry["edge_pauses"]), carry["ignored_n"]
+            self.seen = {tuple(k) for k in carry["seen"]}
+        else:
+            self._emit("run_started", None, {"plan": plan_json, "requester": requester})
+            nid = plan.nodes[0].id
         while True:
+            if self.steps and not self.killed and (workflow.info().is_continue_as_new_suggested()
+                                                   or (CAN_AFTER and self.steps >= CAN_AFTER)):
+                await self._flush()  # between nodes: no gate or pause is waiting
+                await workflow.wait_condition(workflow.all_handlers_finished)  # signals mid-verify finish first
+                await self._flush()
+                if not self.killed:
+                    cur = Plan(task_id=plan.task_id, title=plan.title, nodes=list(self.nodes.values()), edges=self.edges)
+                    workflow.continue_as_new(args=[
+                        cur.model_dump_json(), requester, solo, repo, mcp_url, build_queue, control_queue,
+                        {"nid": nid, "visits": visits, "loops": self.loops, "gate_n": self.gate_n, "pause_n": self.pause_n,
+                         "seq": self.seq, "edge_pauses": self.edge_pauses, "ignored_n": self.ignored_n,
+                         "seen": [list(k) for k in list(self.seen)[:MAX_SEEN]]}])
+            self.steps += 1
             self.current, node = nid, self.nodes[nid]
             visits[nid] = visits.get(nid, 0) + 1
             self._emit("node_started", nid, {})
@@ -54,7 +85,8 @@ class TaskWorkflow:
                 elif node.kind == "verify":
                     res = await workflow.execute_activity(
                         "run_verify", {"run_id": self.run_id, "node": node.model_dump(), "repo": repo},
-                        start_to_close_timeout=timedelta(minutes=30), retry_policy=_RETRY3,
+                        start_to_close_timeout=timedelta(minutes=30), schedule_to_close_timeout=timedelta(hours=2),
+                        heartbeat_timeout=_HEARTBEAT, retry_policy=_RETRY3,
                         **({"task_queue": build_queue} if build_queue else {}))  # heavy test suites can run on a build pool
                     status, output = res["status"], res["results"]
                 else:
@@ -74,6 +106,10 @@ class TaskWorkflow:
                 key = f"{edge.src}->{edge.dst}:{edge.when}"
                 n = self.loops.get(key, 0) + 1
                 if n > edge.max_loops:
+                    if self.edge_pauses.get(key, 0) >= MAX_EDGE_PAUSES:
+                        self._emit("loop_ceiling", nid, {"edge": key, "pauses": MAX_EDGE_PAUSES})
+                        return await self._finish("fail")
+                    self.edge_pauses[key] = self.edge_pauses.get(key, 0) + 1
                     await self._pause(nid, f"loop cap {edge.max_loops} hit on {key}")
                     if self.killed:
                         return await self._finish("killed")
@@ -87,7 +123,8 @@ class TaskWorkflow:
                 res = await workflow.execute_activity(
                     "run_node", {"run_id": self.run_id, "node": node.model_dump(), "repo": repo,
                                  "mcp_url": mcp_url, "visit": visit},
-                    start_to_close_timeout=timedelta(hours=1), retry_policy=_RETRY3)
+                    start_to_close_timeout=timedelta(hours=1), schedule_to_close_timeout=timedelta(hours=4),
+                    heartbeat_timeout=_HEARTBEAT, retry_policy=_RETRY3)
                 return res["status"], res["output"]
             except ActivityError as e:
                 if not (isinstance(e.cause, ApplicationError) and e.cause.type == "CapExceeded"):
@@ -114,7 +151,7 @@ class TaskWorkflow:
         await self._flush()
         try:
             await workflow.execute_activity("notify", {"run_id": self.run_id, "node_id": nid, "reason": reason},
-                                            start_to_close_timeout=_SHORT, retry_policy=_RETRY3)
+                                            start_to_close_timeout=_SHORT, retry_policy=_RETRY3, **self._ctl)
         except ActivityError:  # best-effort: a failed notification must not fail or hang the run
             workflow.logger.warning("notify failed for %s", nid)
         await self._wait(lambda: self.resumed)
@@ -135,6 +172,25 @@ class TaskWorkflow:
         await self._flush()
         return status
 
+    @property
+    def _ctl(self) -> dict:
+        return {"task_queue": self.control_queue} if self.control_queue else {}
+
+    def _ignore(self, node_id: str | None, data: dict) -> None:
+        """gate_ignored event, capped per run so hostile signals cannot grow history without bound."""
+        self.ignored_n += 1
+        if self.ignored_n <= MAX_IGNORED_EVENTS:
+            self._emit("gate_ignored", node_id, data)
+        elif self.ignored_n == MAX_IGNORED_EVENTS + 1:
+            self._emit("gate_ignored", node_id, {"summary": f"more than {MAX_IGNORED_EVENTS} ignored decisions; further ones dropped"})
+
+    def _dup(self, key: tuple) -> bool:
+        if key in self.seen:
+            return True
+        if len(self.seen) < MAX_SEEN:
+            self.seen.add(key)
+        return False
+
     def _emit(self, typ: str, node_id: str | None, data: dict) -> None:
         self.pending.append((typ, node_id, data))
 
@@ -145,20 +201,22 @@ class TaskWorkflow:
             ev = {"seq": self.seq, "run_id": self.run_id, "type": typ, "node_id": node_id, "data": data}
             try:
                 await workflow.execute_activity("record_event", ev, start_to_close_timeout=_SHORT,
-                                                retry_policy=_RETRY3)
+                                                retry_policy=_RETRY3, **self._ctl)
             except ActivityError:
                 workflow.logger.warning("record_event failed for seq %s", self.seq)
 
     async def _decide(self, node_id: str, user: str, status: str, reason: str, proof: str) -> None:
         def ignored(why: str) -> None:
-            self._emit("gate_ignored", node_id, {"decision": status, "user": user, "reason": why})
+            self._ignore(node_id, {"decision": status, "user": user, "reason": why})
 
         if node_id != self.waiting_gate or self.decision is not None:
             return ignored("not waiting")
+        if self._dup((node_id, self.gate_n.get(node_id, 0), user, status, proof)):
+            return
         ok = await workflow.execute_activity(
             "verify_approval", {"run_id": self.run_id, "node": node_id, "user": user, "decision": status, "proof": proof,
              "n": self.gate_n.get(node_id, 0)},
-            start_to_close_timeout=timedelta(seconds=30), retry_policy=_RETRY3)
+            start_to_close_timeout=_SHORT, retry_policy=_RETRY3, **self._ctl)
         kind = self.nodes[node_id].kind
         # re-check after the await: another signal may have decided meanwhile
         if node_id != self.waiting_gate or self.decision is not None:
@@ -180,12 +238,15 @@ class TaskWorkflow:
 
     async def _authorized(self, action: str, user: str, proof: str) -> bool:
         """resume and kill carry the same HMAC proof as a gate decision (node "-", decision = the action)."""
+        n = self.pause_n if action == "resume" else 0
+        if self._dup(("-", n, user, action, proof)):
+            return False
         ok = await workflow.execute_activity(
             "verify_approval", {"run_id": self.run_id, "node": "-", "user": user, "decision": action, "proof": proof,
-             "n": self.pause_n if action == "resume" else 0},
-            start_to_close_timeout=timedelta(seconds=30), retry_policy=_RETRY3)
+             "n": n},
+            start_to_close_timeout=_SHORT, retry_policy=_RETRY3, **self._ctl)
         if not ok:
-            self._emit("gate_ignored", self.current, {"decision": action, "user": user, "reason": "bad proof"})
+            self._ignore(self.current, {"decision": action, "user": user, "reason": "bad proof"})
         return ok
 
     @workflow.signal
@@ -203,15 +264,15 @@ class TaskWorkflow:
         try:
             node = Node.model_validate_json(node_json)
         except ValueError:
-            self._emit("gate_ignored", after, {"add_node": "invalid node json"})
+            self._ignore(after, {"add_node": "invalid node json"})
             return
         # splicing after a gate or a conditional edge would change routing semantics: refuse
         if after in self.nodes and (self.nodes[after].kind in GATE_KINDS or any(
                 e.when != "always" for e in self.edges if e.src == after)):
-            self._emit("gate_ignored", after, {"add_node": node.id, "reason": "gate or conditional node"})
+            self._ignore(after, {"add_node": node.id, "reason": "gate or conditional node"})
             return
         if after not in self.nodes or node.id in self.nodes:
-            self._emit("gate_ignored", after, {"add_node": node.id})
+            self._ignore(after, {"add_node": node.id})
             return
         old = [e for e in self.edges if e.src == after]
         self.edges = [e for e in self.edges if e.src != after] + [Edge(src=after, dst=node.id)] + [

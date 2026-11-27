@@ -7,7 +7,7 @@ import uuid
 from graphtory import skills as skill_lib
 from graphtory.plan import GATE_KINDS, Node, Plan, Signal
 from graphtory.plugins import load_adapter
-from graphtory.templates.bugfix import bugfix_plan
+from graphtory.templates.bugfix import bugfix_plan, new_task_id
 from graphtory.validate import JUDGE_KINDS, validate
 
 MAX_LOOPS = 5
@@ -74,7 +74,7 @@ async def make_plan(repo: str, title: str, test_cmd: str, agent: str = "claude",
                 prompt += f"\nYour previous reply was rejected: {errors}\nFix that and reply with the JSON only.\n"
             res = await load_adapter(agent).run(Node(id="planner", kind="proposal", agent=agent), prompt, work, "http://127.0.0.1:1/mcp")
             try:
-                plan = tighten(Plan.model_validate({**_extract(res.output), "task_id": uuid.uuid4().hex[:8], "title": title}),
+                plan = tighten(Plan.model_validate({**_extract(res.output), "task_id": new_task_id(), "title": title}),
                                test_cmd, agent)
                 errs = validate(plan) + [f"need a {k} node" for k in ("build", "merge") if k not in {n.kind for n in plan.nodes}]
                 if not errs:
