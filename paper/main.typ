@@ -26,7 +26,7 @@ We do not claim any single mechanism is new. Section 6 lists the closest prior w
 + *Four small case studies* with a real model (Section 4).
 + *Five defect reports*, three in the validator, one in the sandbox and one in the approval proof, each found by trying to break the system (Section 4.3).
 
-Graphtory is v0.1 and early. The code, tests and the board shown in Figure 2 are at https://github.com/adityak74/graphtory, and this paper describes the repository at the commit that adds `run --prompt`.
+Graphtory is v0.1 and early. The code, tests and the board shown in Figure 2 are at https://github.com/adityak74/graphtory, and this paper describes release 0.1.1 (240 tests). It installs with `uv tool install graphtory` (version 0.1.1 on PyPI), and the announcement is at https://adityakarnam.com/graphtory/.
 
 = Design
 

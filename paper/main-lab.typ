@@ -37,7 +37,7 @@ We do not claim that any single mechanism here is new. @related lists the closes
 - With a real model, the loop-back path worked without being forced, once.
 - The guards are cheap. Validating a plan takes about 21 µs and an HMAC proof about 0.6 µs, negligible beside a model call.
 
-*Scope.* Graphtory is v0.1. The code, tests and the board shown in @ui are at https://github.com/adityak74/graphtory, and this paper describes the repository at the commit that adds the Measurements section.
+*Scope.* Graphtory is v0.1. The code, tests and the board shown in @ui are at https://github.com/adityak74/graphtory, and this paper describes release 0.1.1 (240 tests). It installs with `uv tool install graphtory` (version 0.1.1 on PyPI), and the announcement is at https://adityakarnam.com/graphtory/.
 
 = Threat model and design principles <threat>
 
