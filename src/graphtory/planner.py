@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -7,6 +8,7 @@ import uuid
 from graphtory import skills as skill_lib
 from graphtory.plan import GATE_KINDS, Node, Plan, Signal
 from graphtory.plugins import load_adapter
+from graphtory.repos import ensure_repo
 from graphtory.templates.bugfix import bugfix_plan, new_task_id
 from graphtory.validate import JUDGE_KINDS, validate
 
@@ -62,7 +64,11 @@ async def make_plan(repo: str, title: str, test_cmd: str, agent: str = "claude",
                         "edges": [e.model_dump() for e in example.edges]}, indent=1)
     tmp = tempfile.mkdtemp()
     work = f"{tmp}/repo"
-    subprocess.run(["git", "clone", "-q", "--local", repo, work], check=True)  # plan in a throwaway clone
+    # plan in a throwaway clone. Chosen over `worktree add`: a worktree registers itself in (and shares refs with) the
+    # source repo, so a killed planner would leave it dirty; a clone cannot. file:// makes --depth 1 apply to local paths
+    # (no history copied, only HEAD's tree); the agent only reads the tree.
+    src = os.path.abspath(ensure_repo(repo))
+    subprocess.run(["git", "clone", "-q", "--depth", "1", "--", f"file://{src}", work], check=True)
     errors = ""
     try:
         for _ in range(tries):

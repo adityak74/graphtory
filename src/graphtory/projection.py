@@ -199,11 +199,11 @@ class Projection:
     def _rows(self, sql, run_id, cols):
         return [dict(zip(cols, r)) for r in self._db.execute(sql, (run_id,))]
 
-    def runs(self, limit: int | None = None, offset: int = 0) -> list[dict]:
+    def runs(self, limit: int | None = None, offset: int = 0, since: float | None = None) -> list[dict]:
         """Runs, oldest first: id, title, status. limit/offset page from the newest end (offset 0 = the latest `limit`
         runs), returned oldest first within the page; limit=None returns everything."""
-        sql = "SELECT run_id, title, status FROM runs_summary ORDER BY rowid DESC LIMIT ? OFFSET ?"
-        rows = self._db.execute(sql, (-1 if limit is None else limit, offset)).fetchall()
+        sql = "SELECT run_id, title, status FROM runs_summary WHERE COALESCE(started_at, 0) >= ? ORDER BY rowid DESC LIMIT ? OFFSET ?"
+        rows = self._db.execute(sql, (since or 0, -1 if limit is None else limit, offset)).fetchall()
         return [{"run_id": r, "title": t, "status": s} for r, t, s in reversed(rows)]
 
     def run_status(self, run_id) -> str | None:
