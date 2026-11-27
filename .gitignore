@@ -3,3 +3,4 @@ __pycache__/
 .superpowers/
 .graphtory/
 ui/node_modules/
+dist/
