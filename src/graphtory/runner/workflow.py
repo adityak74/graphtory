@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 from datetime import timedelta
 
 from temporalio import workflow
@@ -14,6 +16,7 @@ _RETRY3 = RetryPolicy(maximum_attempts=3)
 _HEARTBEAT = timedelta(seconds=60)  # activities beat every ~15s; a dead worker is noticed in a minute, not an hour
 MAX_IGNORED_EVENTS = 50              # per run: past this, ignored decisions are dropped (one summary event)
 MAX_EDGE_PAUSES = 3                  # per loop edge: the hard ceiling on human "resume"s
+MAX_RATE_WAITS = 6                   # automatic rate-limit waits per node visit before a human is asked
 MAX_SEEN = 1000                      # dedupe memory carried across continue-as-new
 CAN_AFTER: int | None = None         # tests: force continue-as-new after this many nodes (None = only when Temporal suggests)
 
@@ -84,8 +87,8 @@ class TaskWorkflow:
                     status = await self._gate(nid)
                 elif node.kind == "verify":
                     res = await workflow.execute_activity(
-                        "run_verify", {"run_id": self.run_id, "node": node.model_dump(), "repo": repo},
-                        start_to_close_timeout=timedelta(minutes=30), schedule_to_close_timeout=timedelta(hours=2),
+                        "run_verify", {"run_id": self.run_id, "node": node.model_dump(), "repo": repo, "visit": visits[nid]},
+                        start_to_close_timeout=timedelta(minutes=35), schedule_to_close_timeout=timedelta(hours=2),
                         heartbeat_timeout=_HEARTBEAT, retry_policy=_RETRY3,
                         **({"task_queue": build_queue} if build_queue else {}))  # heavy test suites can run on a build pool
                     status, output = res["status"], res["results"]
@@ -118,6 +121,7 @@ class TaskWorkflow:
             nid = edge.dst
 
     async def _run_node(self, node: Node, repo: str, mcp_url: str, visit: int) -> tuple[str, object]:
+        waits = 0
         while not self.killed:
             try:
                 res = await workflow.execute_activity(
@@ -127,8 +131,16 @@ class TaskWorkflow:
                     heartbeat_timeout=_HEARTBEAT, retry_policy=_RETRY3)
                 return res["status"], res["output"]
             except ActivityError as e:
-                if not (isinstance(e.cause, ApplicationError) and e.cause.type == "CapExceeded"):
+                t = e.cause.type if isinstance(e.cause, ApplicationError) else None
+                if t not in ("CapExceeded", "RateLimited"):
                     raise
+                if t == "RateLimited" and waits < MAX_RATE_WAITS:  # transient: back off on a durable timer, no human needed
+                    delay = min(900, 30 * 2 ** waits) * (0.75 + 0.5 * workflow.random().random())
+                    waits += 1
+                    self._emit("rate_limited", node.id, {"wait_s": round(delay), "attempt": waits})
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await workflow.wait_condition(lambda: self.killed, timeout=delay)
+                    continue
                 await self._pause(node.id, e.cause.message)
         return "fail", None
 

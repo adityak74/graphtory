@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS llm_cache(key TEXT PRIMARY KEY, value TEXT, run_id TE
 CREATE TABLE IF NOT EXISTS runs_summary(run_id TEXT PRIMARY KEY, title TEXT, requester TEXT, status TEXT,
   current_node TEXT, last_paused INTEGER DEFAULT 0, last_resumed INTEGER DEFAULT 0, finished_status TEXT,
   started_at REAL, finished_at REAL);
+CREATE TABLE IF NOT EXISTS run_cost(run_id TEXT PRIMARY KEY, usd REAL NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS events_type ON events(type);
 CREATE INDEX IF NOT EXISTS events_run_type ON events(run_id, type);
 CREATE INDEX IF NOT EXISTS facts_run ON facts(run_id);
@@ -225,6 +226,14 @@ class Projection:
     def findings(self, run_id) -> list[dict]:
         return self._rows("SELECT run_id,node_id,severity,text FROM findings WHERE run_id=? ORDER BY rowid", run_id,
                           ("run_id", "node_id", "severity", "text"))
+
+    def run_cost(self, run_id: str) -> float:
+        r = self._db.execute("SELECT usd FROM run_cost WHERE run_id=?", (run_id,)).fetchone()
+        return r[0] if r else 0.0
+
+    def add_cost(self, run_id: str, usd: float) -> None:
+        self._db.execute("INSERT INTO run_cost(run_id,usd) VALUES(?,?) ON CONFLICT(run_id) DO UPDATE SET usd=usd+excluded.usd",
+                         (run_id, usd))
 
     def cache_get(self, key: str) -> str | None:
         r = self._db.execute("SELECT value FROM llm_cache WHERE key=?", (key,)).fetchone()

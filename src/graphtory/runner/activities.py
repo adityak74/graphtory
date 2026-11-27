@@ -10,7 +10,10 @@ import re
 import sqlite3
 import subprocess
 import sys
+import signal as sigmod
+import threading
 import time
+import urllib.request
 
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
@@ -18,7 +21,7 @@ from temporalio.exceptions import ApplicationError
 from graphtory.mcp_server import scoped_url
 from graphtory.plan import Node, Signal
 from graphtory import skills as skill_lib
-from graphtory.plugins import CapExceeded, load_adapter
+from graphtory.plugins import CapExceeded, RateLimited, load_adapter
 from graphtory.projection import Projection
 from graphtory.verify import SignalResult, run_signals
 
@@ -120,19 +123,73 @@ def _verify_remote(run_id: str, signals: list) -> list:
         _git("worktree", "remove", "--force", wt, cwd=bare)
 
 
-def _verify_ci(run_id: str, signals: list) -> list:
+def _cap(s: str, limit: int | None = None) -> str:
+    """Keep head and tail of an oversized string (Temporal rejects ~2MB payloads), with a marker for what was cut."""
+    limit = limit or int(os.environ.get("GRAPHTORY_MAX_OUTPUT_BYTES") or 200000)
+    b = s.encode()
+    if len(b) <= limit:
+        return s
+    h = limit // 2
+    return b[:h].decode(errors="ignore") + f"\n[... {len(b) - 2 * h} bytes truncated ...]\n" + b[-h:].decode(errors="ignore")
+
+
+def _shrink(v, limit):
+    if isinstance(v, str):
+        return _cap(v, limit)
+    if isinstance(v, dict):
+        return {k: _shrink(x, limit) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_shrink(x, limit) for x in v]
+    return v
+
+
+def _cap_event(event: dict) -> dict:
+    """Halve the per-string cap until the whole event fits: truncating string values keeps the JSON valid."""
+    limit = int(os.environ.get("GRAPHTORY_MAX_OUTPUT_BYTES") or 200000)
+    cap = limit
+    while len(json.dumps(event, default=str)) > limit and cap > 64:
+        event = _shrink(event, cap)
+        cap //= 2
+    return event
+
+
+def _run_hook(cmd: str, env: dict, timeout: float) -> tuple[int | None, str]:
+    """Run the CI hook in its own process group; on timeout kill the whole group (gh, sleep, ...). rc None = timed out."""
+    p = subprocess.Popen(cmd, shell=True, env=env, text=True, errors="replace", stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        out, _ = p.communicate(timeout=timeout)
+        return p.returncode, out
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(p.pid, sigmod.SIGKILL)
+        out, _ = p.communicate()
+        return None, out or ""
+
+
+def _verify_ci(run_id: str, signals: list, visit: int = 1) -> list:
     """GRAPHTORY_CI_CMD hands each signal to an outside CI (GitHub Actions, Buildkite, Jenkins, any script): exit 0 = pass.
-    The branch was already pushed to GRAPHTORY_REMOTE. ponytail: no reruns, a CI run is too dear to repeat for flakiness."""
+    The branch was already pushed to GRAPHTORY_REMOTE. ponytail: no reruns, a CI run is too dear to repeat for flakiness.
+    GRAPHTORY_CI_KEY is stable across Temporal retries (no timestamp): the hook must reattach to a run it already started.
+    GRAPHTORY_VERIFY_BUDGET_S caps all signals together; running out raises a non-retryable error (a retry would just
+    start the same wait again)."""
+    deadline = time.monotonic() + float(os.environ.get("GRAPHTORY_VERIFY_BUDGET_S") or 1800)
     results = []
     for s in signals:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise ApplicationError(f"CI verify budget exhausted before signal {s.id}", type="VerifyBudget", non_retryable=True)
+        key = hashlib.sha256(f"{run_id}|{s.id}|{visit}".encode()).hexdigest()[:16]
         env = {**os.environ, "GRAPHTORY_RUN_ID": run_id, "GRAPHTORY_BRANCH": f"graphtory/{run_id}",
-               "GRAPHTORY_SIGNAL_ID": s.id, "GRAPHTORY_SIGNAL_CMD": s.command}
-        try:
-            p = subprocess.run(os.environ["GRAPHTORY_CI_CMD"], shell=True, env=env, text=True, errors="replace",
-                               capture_output=True, timeout=s.timeout_s)
-            results.append(SignalResult(s.id, p.returncode == 0, False, (p.stdout + p.stderr)[-4000:]))
-        except subprocess.TimeoutExpired:
-            results.append(SignalResult(s.id, False, False, f"CI timeout after {s.timeout_s}s"))
+               "GRAPHTORY_SIGNAL_ID": s.id, "GRAPHTORY_SIGNAL_CMD": s.command, "GRAPHTORY_VISIT": str(visit),
+               "GRAPHTORY_CI_KEY": key}
+        rc, out = _run_hook(os.environ["GRAPHTORY_CI_CMD"], env, min(s.timeout_s, left))
+        if rc is None:
+            results.append(SignalResult(s.id, False, False, f"CI timeout after {min(s.timeout_s, left):.0f}s"))
+            if s.timeout_s > left:  # the total budget ran out, not just this signal's own timeout
+                raise ApplicationError(f"CI verify budget exhausted during signal {s.id}", type="VerifyBudget", non_retryable=True)
+        else:
+            results.append(SignalResult(s.id, rc == 0, False, out[-4000:]))
     return results
 
 
@@ -165,6 +222,18 @@ async def _heartbeats(every: float = 15.0):
         t.cancel()
 
 
+_slots: dict = {}
+
+
+def _model_slot() -> asyncio.Semaphore:
+    """Worker-local cap on concurrent model calls (GRAPHTORY_MAX_MODEL_CALLS). One semaphore per event loop."""
+    n = int(os.environ.get("GRAPHTORY_MAX_MODEL_CALLS") or 8)
+    loop = asyncio.get_running_loop()
+    if _slots.get("k") != (loop, n):
+        _slots["k"], _slots["s"] = (loop, n), asyncio.Semaphore(n)
+    return _slots["s"]
+
+
 @activity.defn(name="run_node")
 async def run_node(req: dict) -> dict:
     async with _heartbeats():
@@ -192,16 +261,24 @@ async def _run_node(req: dict) -> dict:
         try:
             header = (f"Graphtory run_id={run_id} node_id={node.id}. "
                       f"Use the graphtory MCP tools for prior outputs: call get_run_state with run_id=\"{run_id}\".\n\n")
-            res = await load_adapter(node.agent).run(node, header + skill_text + node.prompt, wt,
-                                                                    scoped_url(req["mcp_url"], graphtory_home(), run_id))
+            budget = float(os.environ.get("GRAPHTORY_RUN_BUDGET_USD") or 0)
+            spent = await asyncio.to_thread(p.run_cost, run_id)
+            if budget and spent >= budget:
+                raise CapExceeded(f"run budget exceeded (${spent:.2f} of ${budget:.2f})")
+            async with _model_slot():
+                res = await load_adapter(node.agent).run(node, header + skill_text + node.prompt, wt,
+                                                                        scoped_url(req["mcp_url"], graphtory_home(), run_id))
+            if res.cost_usd:
+                await asyncio.to_thread(p.add_cost, run_id, res.cost_usd)
         except CapExceeded as e:
-            raise ApplicationError(str(e) or "cap exceeded", type="CapExceeded", non_retryable=True) from e
+            raise ApplicationError(str(e) or "cap exceeded", type="RateLimited" if isinstance(e, RateLimited) else "CapExceeded",
+                                   non_retryable=True) from e
         err = await asyncio.to_thread(_commit, wt, node.id)
         if not err and _remote():
             err = await asyncio.to_thread(_push, wt, run_id)
         if err:
             return {"status": "fail", "output": err}
-        out = {"status": res.status, "output": res.output}
+        out = {"status": res.status, "output": _cap(res.output)}
         await asyncio.to_thread(p.cache_put, key, json.dumps(out), run_id)
         return out
     finally:
@@ -219,14 +296,15 @@ async def _run_verify(req: dict) -> dict:
     signals = [Signal(**s) for s in req["node"].get("signals", [])]
     repo = os.path.abspath(req["repo"])
     if os.environ.get("GRAPHTORY_CI_CMD") and _remote():  # an outside CI runs the signals
-        results = await asyncio.to_thread(_verify_ci, req["run_id"], signals)
+        results = await asyncio.to_thread(_verify_ci, req["run_id"], signals, req.get("visit", 1))
     elif _remote() and not os.path.isdir(repo):  # a build-pool machine: no local checkout, so fetch the branch
         results = await asyncio.to_thread(_verify_remote, req["run_id"], signals)
     else:
         wt = await ensure_worktree(repo, req["run_id"])
         results = await asyncio.to_thread(run_signals, signals, wt)
     ok = bool(results) and all(r.passed for r in results)
-    return {"status": "pass" if ok else "fail", "results": [dataclasses.asdict(r) for r in results]}
+    return {"status": "pass" if ok else "fail",
+            "results": [{**dataclasses.asdict(r), "output": _cap(r.output)} for r in results]}
 
 
 def _auth_required() -> bool:
@@ -277,7 +355,7 @@ async def verify_approval(req: dict) -> bool:
 
 @activity.defn(name="record_event")
 async def record_event(event: dict) -> None:
-    await asyncio.to_thread(_record_event, event)
+    await asyncio.to_thread(_record_event, _cap_event(event))
 
 
 def _record_event(event: dict, tries: int = 6) -> None:
@@ -297,12 +375,34 @@ def _record_event(event: dict, tries: int = 6) -> None:
                 p.close()
 
 
+_NOTIFY_GAP_S = 5.0
+_notify = {"last": -1e9, "folded": 0}
+_notify_lock = threading.Lock()
+
+
+def _post_notify(url: str, text: str) -> None:
+    try:
+        req = urllib.request.Request(url, json.dumps({"text": text}).encode(), {"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=3).close()
+    except Exception as e:  # a dead webhook must never fail or stall a run
+        log.warning("notify POST failed: %s", e)
+
+
 @activity.defn(name="notify")
 async def notify(msg: dict) -> None:
-    # ponytail: logs + stderr; notifier plugins come with the UI plan
     line = f"graphtory notify: {json.dumps(msg, default=str)}"
     print(line, file=sys.stderr)
     log.info(line)
+    url = os.environ.get("GRAPHTORY_NOTIFY_URL")
+    if not url:
+        return
+    with _notify_lock:  # at most one POST per gap per worker; the rest are folded into a count on the next one
+        now = time.monotonic()
+        if now - _notify["last"] < _NOTIFY_GAP_S:
+            _notify["folded"] += 1
+            return
+        n, _notify["folded"], _notify["last"] = _notify["folded"], 0, now
+    await asyncio.to_thread(_post_notify, url, line + (f"\n(+{n} more notifications since the last one)" if n else ""))
 
 
 ACTIVITIES = [run_node, run_verify, record_event, notify, ensure_worktree, verify_approval]

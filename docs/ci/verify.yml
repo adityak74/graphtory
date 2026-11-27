@@ -1,6 +1,8 @@
 # Put this on your DEFAULT branch as .github/workflows/verify.yml. Graphtory dispatches it from the default branch, so the
 # workflow definition is the one you reviewed; the agent's branch is only checked out as data. Never run verify from a
 # workflow file that lives on the agent's branch: the agent could edit it to pass.
+# `key` is deterministic (hash of run|signal|visit): scripts/ci-github.sh looks a run up by it in the title before
+# dispatching, so a retried verify reattaches to the existing run instead of starting a second one.
 name: graphtory-verify
 run-name: graphtory-verify ${{ inputs.key }}
 on:
