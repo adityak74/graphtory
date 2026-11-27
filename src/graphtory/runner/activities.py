@@ -6,8 +6,10 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import subprocess
 import sys
+import time
 
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
@@ -161,7 +163,7 @@ async def run_node(req: dict) -> dict:
     key = hashlib.sha256(f"{run_id}|{node.id}|{req.get('visit', 1)}|{node.prompt}|{shas}".encode()).hexdigest()
     p = Projection(db_path())
     try:
-        hit = p.cache_get(key)
+        hit = await asyncio.to_thread(p.cache_get, key)
         if hit:
             return json.loads(hit)
         wt = await ensure_worktree(repo, run_id)
@@ -177,7 +179,7 @@ async def run_node(req: dict) -> dict:
         if err:
             return {"status": "fail", "output": err}
         out = {"status": res.status, "output": res.output}
-        p.cache_put(key, json.dumps(out))
+        await asyncio.to_thread(p.cache_put, key, json.dumps(out), run_id)
         return out
     finally:
         p.close()
@@ -225,11 +227,24 @@ async def verify_approval(req: dict) -> bool:
 
 @activity.defn(name="record_event")
 async def record_event(event: dict) -> None:
-    p = Projection(db_path())
-    try:
-        p.apply(event)
-    finally:
-        p.close()
+    await asyncio.to_thread(_record_event, event)
+
+
+def _record_event(event: dict, tries: int = 6) -> None:
+    """Blocking sqlite write (run in a thread). Retries 'database is locked' with backoff: the workflow gives up on a
+    failed event write, so losing it here would lose it for good."""
+    for i in range(tries):
+        p = None
+        try:
+            p = Projection(db_path())
+            return p.apply(event)
+        except sqlite3.OperationalError as e:
+            if "locked" not in str(e) or i == tries - 1:
+                raise
+            time.sleep(0.05 * 2 ** i)
+        finally:
+            if p:
+                p.close()
 
 
 @activity.defn(name="notify")
