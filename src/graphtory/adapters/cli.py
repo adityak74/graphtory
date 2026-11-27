@@ -6,6 +6,7 @@ GRAPHTORY_UNSANDBOXED_OK=1 says you know that. A non-zero exit, a timeout or no 
 review nodes must end with VERDICT: PASS/FAIL like the Claude adapter, and a missing verdict fails closed.
 """
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -33,7 +34,8 @@ async def _exec(argv: list[str], workdir: str, env: dict, stdin: str | None = No
         out, _ = await asyncio.wait_for(p.communicate(stdin.encode() if stdin is not None else None),
                                         float(os.environ.get("GRAPHTORY_NODE_TIMEOUT_S") or 1800))
     except asyncio.TimeoutError:
-        os.killpg(p.pid, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(p.pid, signal.SIGKILL)
         await p.wait()
         return -1, "timed out (GRAPHTORY_NODE_TIMEOUT_S)"
     return p.returncode, out.decode(errors="replace")
@@ -43,10 +45,11 @@ class _CliAdapter:
     capabilities = {"build", "review"}
     sandboxed = True
 
-    def _argv(self, node, prompt, workdir, mcp_url) -> tuple[list[str], str | None, dict]:
+    def _argv(self, node, prompt, workdir, mcp_url, tmp) -> tuple[list[str], str | None, dict]:
+        """(argv, stdin, env). `tmp` is a private scratch dir that lives for this one call."""
         raise NotImplementedError
 
-    def _parse(self, rc: int, out: str, outfile: str | None) -> tuple[str, float]:
+    def _parse(self, rc: int, out: str, tmp: str) -> tuple[str, float]:
         """(final text, cost_usd). Raise ValueError with the reason when the call did not succeed."""
         raise NotImplementedError
 
@@ -56,25 +59,27 @@ class _CliAdapter:
                                "Set GRAPHTORY_UNSANDBOXED_OK=1 to run it anyway.")
         review = node.kind in REVIEW_KINDS
         with tempfile.TemporaryDirectory() as tmp:
-            argv, stdin, env = self._argv(node, prompt + (SUFFIX if review else ""), workdir, mcp_url)
-            outfile = os.path.join(tmp, "last.txt")
-            rc, out = await _exec([a.replace("{OUT}", outfile) for a in argv], workdir, env, stdin)
+            argv, stdin, env = self._argv(node, prompt + (SUFFIX if review else ""), workdir, mcp_url, tmp)
+            rc, out = await _exec(argv, workdir, env, stdin)
             try:
-                text, cost = self._parse(rc, out, outfile)
+                text, cost = self._parse(rc, out, tmp)
             except ValueError as e:
                 return AgentResult("fail", str(e))
         return AgentResult(parse_verdict(text) if review else "pass", text, cost)
 
 
 class OpencodeAdapter(_CliAdapter):
+    """`opencode run`. No OS sandbox (opencode has none): --auto approves its tools, which can touch anything you can."""
     sandboxed = False
 
-    def _argv(self, node, prompt, workdir, mcp_url):
-        argv = ["opencode", "run", "--auto", "--format", "json"] + (["--model", node.model] if node.model else []) + [prompt]
+    def _argv(self, node, prompt, workdir, mcp_url, tmp):
+        # --standalone: else `run` hands the turn to opencode's background service, which has the host's full environment
+        # and its own config, so our env allowlist and MCP config would never reach the agent
+        argv = ["opencode", "run", "--standalone", "--auto", "--format", "json"] + (["--model", node.model] if node.model else []) + [prompt]
         cfg = json.dumps({"mcp": {"graphtory": {"type": "remote", "url": mcp_url}}})
         return argv, None, _env(r"OPENCODE_.*|OPENAI_.*|ANTHROPIC_.*|OLLAMA_.*|XDG_.*", {"OPENCODE_CONFIG_CONTENT": cfg})
 
-    def _parse(self, rc, out, outfile):
+    def _parse(self, rc, out, tmp):
         texts, cost = [], 0.0
         for line in out.splitlines():
             try:
@@ -88,22 +93,36 @@ class OpencodeAdapter(_CliAdapter):
                 cost += part.get("cost") or 0
             elif ev.get("type") == "error":
                 raise ValueError(f"opencode error: {json.dumps(ev.get('error'))[:500]}")
-        if rc or not texts:
+        text = "\n".join(texts).strip()
+        if rc or not text:
             raise ValueError(f"opencode exited {rc} with no reply: {out[-500:]}")
-        return "\n".join(texts), cost
+        return text, cost
 
 
 class AntigravityAdapter(_CliAdapter):
-    """Google Antigravity's `agy` in print mode with its terminal sandbox on."""
+    """Google Antigravity's `agy` in print mode with its terminal sandbox on.
 
-    def _argv(self, node, prompt, workdir, mcp_url):
-        settings = json.dumps({"mcpServers": {"graphtory": {"httpUrl": mcp_url}}})
-        argv = ["agy", "--print", prompt, "--sandbox", "--output-format", "json", "--settings", settings]
+    toolPermission is pinned to request-review: under a user's `always-proceed` the agent may run a command outside the
+    terminal sandbox without asking (seen live: it wrote outside the worktree); under request-review print mode denies
+    that and in-worktree shell and git still run. agy's --settings rejects `mcpServers`, so the MCP server goes in a
+    workspace plugin (`.agents/plugins/<name>/mcp_config.json`) in a temp dir added with --add-dir, keeping the run's
+    token out of the worktree. The agent can write that temp dir too; it holds nothing else. Plugin servers are named
+    <plugin>_<server>, and request-review denies MCP calls unless allowed, hence `mcp(graphtory_graphtory/*)`."""
+
+    def _argv(self, node, prompt, workdir, mcp_url, tmp):
+        plugin = os.path.join(tmp, ".agents", "plugins", "graphtory")
+        os.makedirs(plugin)
+        with open(os.path.join(plugin, "plugin.json"), "w") as f:
+            json.dump({"name": "graphtory", "description": "graphtory run state"}, f)
+        with open(os.path.join(plugin, "mcp_config.json"), "w") as f:
+            json.dump({"mcpServers": {"graphtory": {"serverUrl": mcp_url}}}, f)
+        argv = ["agy", "--print", prompt, "--sandbox", "--output-format", "json", "--add-dir", tmp,
+                "--settings", json.dumps({"toolPermission": "request-review", "permissions": {"allow": ["mcp(graphtory_graphtory/*)"]}})]
         if node.model:
             argv += ["--model", node.model]
         return argv, None, _env(r"GEMINI_.*|GOOGLE_.*|AGY_.*|ANTIGRAVITY_.*|XDG_.*")
 
-    def _parse(self, rc, out, outfile):
+    def _parse(self, rc, out, tmp):
         try:
             j = json.loads(out[out.index("{"):])
         except ValueError:
@@ -116,13 +135,14 @@ class AntigravityAdapter(_CliAdapter):
 class CodexAdapter(_CliAdapter):
     """OpenAI Codex `exec` with its workspace-write sandbox (writes only in the worktree, no network)."""
 
-    def _argv(self, node, prompt, workdir, mcp_url):
+    def _argv(self, node, prompt, workdir, mcp_url, tmp):
         argv = ["codex", "exec", "--sandbox", "workspace-write", "--cd", workdir, "--skip-git-repo-check", "--ephemeral",
-                "-o", "{OUT}", "-c", f'mcp_servers.graphtory.url="{mcp_url}"'] + (["--model", node.model] if node.model else []) + ["-"]
-        return argv, prompt, _env(r"CODEX_.*|OPENAI_.*")
+                "-o", os.path.join(tmp, "last.txt"), "-c", f"mcp_servers.graphtory.url={json.dumps(mcp_url)}"]
+        return argv + (["--model", node.model] if node.model else []) + ["-"], prompt, _env(r"CODEX_.*|OPENAI_.*")
 
-    def _parse(self, rc, out, outfile):
-        text = open(outfile).read().strip() if os.path.exists(outfile) else ""
+    def _parse(self, rc, out, tmp):
+        p = os.path.join(tmp, "last.txt")
+        text = open(p).read().strip() if os.path.exists(p) else ""
         if rc or not text:
             raise ValueError(f"codex exited {rc} with no reply: {out[-500:]}")
         return text, 0.0

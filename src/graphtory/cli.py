@@ -68,6 +68,7 @@ def build_worker(client: Client, versioned: bool = True, queue: str = TASK_QUEUE
 
 
 def _parser() -> argparse.ArgumentParser:
+    agents = sorted(e.name for e in metadata.entry_points(group="graphtory.agents"))
     p = argparse.ArgumentParser("graphtory")
     sub = p.add_subparsers(dest="cmd", required=True)
     w = sub.add_parser("worker")
@@ -98,14 +99,14 @@ def _parser() -> argparse.ArgumentParser:
     dr.add_argument("--user", default="")
     dr.add_argument("--confirm", metavar="SHA", help="check live runs since adoption; switches the edit off if they score worse")
     dr.add_argument("--revert", metavar="SHA")
-    dr.add_argument("--agent", default="claude")
+    dr.add_argument("--agent", default="claude", choices=agents)
     dr.add_argument("--since", type=float, metavar="DAYS", help="only runs started in the last DAYS days")
     dr.add_argument("--limit", type=int, default=5000, help="at most the N most recent runs (default 5000)")
     pl = sub.add_parser("plan")
     pl.add_argument("--repo", required=True)
     pl.add_argument("--title", required=True)
     pl.add_argument("--test-cmd", required=True)
-    pl.add_argument("--agent", default="claude", choices=["claude"])
+    pl.add_argument("--agent", default="claude", choices=[a for a in agents if a != "fake"])
     pl.add_argument("--out", default="plan.json")
     r = sub.add_parser("run")
     r.add_argument("--repo", required=True)
@@ -113,7 +114,7 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--prompt", help="free-text task (or - for stdin); an agent designs the graph from it")
     r.add_argument("--test-cmd")
     r.add_argument("--plan", dest="plan_file", help="run a plan written by `graphtory plan` instead of the bug-fix template")
-    r.add_argument("--agent", default="claude", choices=["claude", "fake"])
+    r.add_argument("--agent", default="claude", choices=agents)
     r.add_argument("--solo", action="store_true")
     r.add_argument("--build-queue", default="", help="run verify on this task queue (a build pool) instead of the agent worker")
     r.add_argument("--control-queue", default="", help="route record_event/verify_approval/notify to this task queue so heavy agent turns cannot starve them")
