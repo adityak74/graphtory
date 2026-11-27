@@ -2,9 +2,25 @@
 name = "graphtory"
 version = "0.1.0"
 requires-python = ">=3.12"
+description = "Agent task graphs you can trust: prep, work, verify, loop. A validated graph, not the agent, decides what runs next, what must pass and who approves."
+readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "Aditya Karnam Gururaj Rao" }]
+keywords = ["agents", "coding-agents", "workflow", "temporal", "mcp", "verification", "llm"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Quality Assurance",
+]
 dependencies = ["pydantic>=2.7", "temporalio>=1.7", "mcp>=1.2", "claude-agent-sdk"]
+
+[project.urls]
+Homepage = "https://adityakarnam.com/graphtory/"
+Repository = "https://github.com/adityak74/graphtory"
+Issues = "https://github.com/adityak74/graphtory/issues"
 
 [dependency-groups]
 dev = ["pytest"]
