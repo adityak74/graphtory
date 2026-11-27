@@ -26,7 +26,7 @@ We do not claim any single mechanism is new. Section 6 lists the closest prior w
 + *Four small case studies* with a real model (Section 4).
 + *Five defect reports*, three in the validator, one in the sandbox and one in the approval proof, each found by trying to break the system (Section 4.3).
 
-Graphtory is v0.1 and early. The code, tests and the board shown in Figure 2 are at https://github.com/adityak74/graphtory, and this paper describes the repository at the commit that adds `run --prompt`.
+Graphtory is v0.1 and early. The code, tests and the board shown in Figure 2 are at https://github.com/adityak74/graphtory, and this paper describes release 0.1.1 (240 tests). It installs with `uv tool install graphtory` (version 0.1.1 on PyPI), and the announcement is at https://adityakarnam.com/graphtory/.
 
 = Design
 
@@ -154,6 +154,23 @@ We ran a real model (Claude, through the Agent SDK) on toy repositories, with a 
 In R3 and R4 the task was a one-line report ("`parse_duration` only understands `45s`; make it parse the duration strings people actually type"). The hidden tests (units, compound values, spaces and case, fractions, and eight kinds of invalid input that must raise) were held outside the worktree, where the sandbox denies reads, and were run by the verify node. The agent could not see them, so only a verify failure could send it back. This is a contrived way to make a model fail honestly, and the result is one run.
 
 Two observations follow from R3 and R4. First, the loop-back path worked with a real model without being forced: verify failed, the run returned to build, and the second build fixed what the first missed. We did not inspect whether the second build used the failure text or simply redid the work. Second, in this graph `merge` runs before `verify`, so the failing change had already merged to the toy repository's main branch before verify rejected it. Verifying before merging, or merging to a branch, is an open design question.
+
+== A real repository, from a prompt <embenx>
+
+The earlier runs use toy repositories. We then pointed Graphtory at a real open-source project, embenx (an embedding-index benchmarking library, 137 tests), with a free-text prompt and the plan written by the planner. The run below is the seventh attempt at a real repository; the first six are reported because they changed the system.
+
+*Task.* "Make the file-backed indexers (annoy, hnswlib, milvus, usearch) clean up after themselves." Each created a temporary file in its constructor and never closed it, left the file on disk unless `cleanup()` was called, and failed on a second `build_index`. The run was started with `graphtory run --prompt -`, the user's own test command as the verify signal, one approver (`--solo`), and the planner's graph (proposal, context, plan gate, two builds, two reviews, PR, team review, merge gate, merge, verify; twelve nodes).
+
+*Result.* The run finished `pass` with no review loops, about ten minutes of wall clock and 1.25 USD of model cost. The diff touched the four indexers and added one test file (about 80 lines; tests for a closed handle after construction, removal on `cleanup()`, and a rebuild that replaces the first index). We read the diff and ran the suite ourselves before approving the team review and the merge gate: 146 passed, 3 skipped. The three skips are the Milvus tests, because the local Milvus backend is not installed, so the Milvus change was never executed. The merge landed on `main` of a clone of the repository; nothing was pushed to the real project.
+
+*What the earlier attempts taught.*
+- The sandbox has no network and cannot read the home directory, so a fresh worktree had no dependencies and the agent could change nothing. Review failed three times, the loop cap paused the run, and nothing merged: the graph behaved as designed and the task failed. The fix is a host-side `GRAPHTORY_SETUP_CMD` that runs once in each new worktree, outside the sandbox.
+- A virtual environment whose interpreter links into the home directory is unreadable inside the sandbox. The environment must be built from an interpreter in a readable location.
+- Our first task, "fix the failing `test_annoy_indexer`", turned out to be unfixable inside the repository: with Python 3.13 the installed annoy 1.17.3 returns wrong or too few neighbours even for an index built directly from the library (199 of 200 queries wrong), and a source rebuild with several compiler flags did not change that. The agents said so, did not weaken the test, and the loop cap paused the run. This is a useful negative result, but a poor demonstration, so we chose a different task.
+- One run died when the model provider's usage limit hit the review node. By design an infrastructure failure ends the run (as in R3); the build and tests were already committed and we reran the task.
+- Worker deployment versioning pins a run to the build id of the worker that started it. We had derived the id from the git commit, so committing in the repository mid-run left the run pinned to a build with no worker. It is now settable with `GRAPHTORY_BUILD_ID`.
+
+This is still one run, a small task, and chosen after a failed first choice. It shows that the path from a prompt to a merged change works on a real codebase; it says nothing about success rates.
 
 == Authentication checks
 
@@ -305,7 +322,7 @@ We asked a fresh agent with no context from this project to review the code adve
 
 = Limitations
 
-- *Evidence is anecdotal.* Four runs on toy repositories, one model family, one run per condition, tasks and hidden checks written by the author, no baseline (for example the same agent with no graph), no benchmark such as SWE-bench @jimenez2024swebench. We make no claim about success rates or cost.
+- *Evidence is anecdotal.* Four runs on toy repositories and one on a real repository (@embenx), one model family, one run per condition, tasks and hidden checks written by the author, no baseline (for example the same agent with no graph), no benchmark such as SWE-bench @jimenez2024swebench. We make no claim about success rates or cost.
 - *The sandbox is checked on macOS only.* The drill is a script to run on Linux and has not been.
 - *The approval fixes are tested, not field-tested.* Replay is closed for the gate, resume and kill proofs described above only: `kill` is not bound to a visit, the reason text is not signed, and anyone who can reach Temporal can still bypass the proofs. The hostile-plan battery used scripted outputs.
 - *Worker restarts were tested in a small way.* Two tests stop the worker while a gate waits and while the run is paused, start a new one, and check the run finishes with one decision and one notification. They cover workflow state only, not a crash inside an activity.
@@ -313,7 +330,7 @@ We asked a fresh agent with no context from this project to review the code adve
 - *Off-device verification is tested with stand-ins.* The branch push and fetch were tested with a local bare repository and the CI hook with a fake script, not with a remote pool or real GitHub Actions. The GitHub script and workflow have not been run, and the CI path does not rerun flaky signals.
 - *Not shown with a real model:* loop caps with `resume`, three or more builds, and a long run.
 - *Full applications are not demonstrated.* The specification defines the bar (an application built from a one-paragraph brief that passes an acceptance suite the agent never saw, with no human edit between plan approval and merge) and we have not met it.
-- *Task intake is the command line only.* A free-text prompt works (Section 2.7), but taking a task from a GitHub or Jira issue or from a chat, and reporting back there, is specified and not built. Issue text is untrusted input to an agent that holds repository credentials, a risk that GitInject @isbarov2026gitinject measures in CI/CD agents; Graphtory's planner runs in a throwaway clone and cannot choose what runs on the host, but we have not tested an issue written to inject instructions. The prompt path has not been run with a real model.
+- *Task intake is the command line only.* A free-text prompt works (Section 2.7), but taking a task from a GitHub or Jira issue or from a chat, and reporting back there, is specified and not built. Issue text is untrusted input to an agent that holds repository credentials, a risk that GitInject @isbarov2026gitinject measures in CI/CD agents; Graphtory's planner runs in a throwaway clone and cannot choose what runs on the host, but we have not tested an issue written to inject instructions. The prompt path was run once with a real model on a real repository (@embenx); the issue-tracker path was not.
 - *Dream mode is built end to end but untested on real use* (@dream). Histories are stub runs with hand-written rejection reasons, the simulator is an estimate that cannot score prompt edits, live confirmation needs three runs and compares means without a significance test, and with authentication off the adopting user is honour-system. It runs when invoked, not on idle.
 - *Program nodes and the library of promoted programs are not built* (@dynamic). Node skills are built (@skills), but we have not measured whether a skill changes results.
 - *Merge precedes verify* in the shipped graph, as noted above.
