@@ -117,3 +117,19 @@ The architecture diagram was drawn from the [Graphtory whiteboard](https://claud
 ## License
 
 [MIT](LICENSE)
+
+## Running on more than one machine
+
+What works: Temporal is the shared coordinator, so workers on other hosts can poll the same namespace.
+`--repo` may be a git URL (https, ssh, `file://`, or `user@host:path`); each worker keeps its own cached clone under
+`$GRAPHTORY_HOME/repos/<hash>` (cloned on first use, `git fetch --prune` after). Each worker host sets `GRAPHTORY_MCP_URL`
+to an MCP endpoint reachable from that host (the `mcp_url` run argument is only a fallback). Skills and SOUL are stored
+content-addressed, and `graphtory skill-export DIR` / `skill-import DIR` copy them between hosts so a pinned plan finds
+the same bytes everywhere.
+
+What is not built: a networked projection store. The SQLite projection (`GRAPHTORY_DB`, default
+`$GRAPHTORY_HOME/shared.db`) is per host. Pointing `GRAPHTORY_DB` at a shared path only works with WAL-safe file
+semantics, which NFS does not provide, so do not. Recommended: one projection-writer host, with the other workers
+sending events there through `record_event` on the control queue (the `--control-queue` run argument already exists).
+The per-run MCP token secret (`mcp_secret`) and the approvers file are also per-host; the MCP server and workers that
+talk to it must share the same `$GRAPHTORY_HOME/mcp_secret`. Merging still happens in whatever checkout the merging worker has.

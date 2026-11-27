@@ -12,8 +12,9 @@ def _n(count: int, noun: str) -> str:
     return f"{count} {noun}{'' if count == 1 else 's'}"
 
 
-def report(p: Projection) -> str:
-    runs = p.runs()
+def report(p: Projection, runs: list[dict] | None = None) -> str:
+    """runs: the (bounded) run list to cover; events are read one run at a time, never all at once."""
+    runs = p.runs() if runs is None else runs
     if not runs:
         return "Graphtory morning report: no runs yet, nothing to learn from.\n"
     status = Counter(r["status"] for r in runs)
@@ -67,7 +68,11 @@ import hashlib
 import hmac
 import json
 import os
+import shutil
+import sys
 import time
+
+from graphtory.fsutil import atomic_write, locked
 
 from graphtory.plan import Node, Plan
 from graphtory.replay import Candidate, apply, evaluate, is_judge_class
@@ -104,11 +109,11 @@ def parse_candidate(text: str) -> Candidate:
     return Candidate(ops)
 
 
-async def propose(plan: Plan, p: Projection, adapter, tries: int = 3) -> Candidate:
+async def propose(plan: Plan, p: Projection, adapter, tries: int = 3, runs_meta: list[dict] | None = None) -> Candidate:
     """The model writes data (ops), never code that runs; evaluate() and a human decide what happens to it."""
     graph = json.dumps({"nodes": [(n.id, n.kind) for n in plan.nodes],
                         "edges": [(e.src, e.dst, e.when, e.max_loops) for e in plan.edges]})
-    prompt = PROPOSE % (graph, report(p))
+    prompt = PROPOSE % (graph, report(p, runs_meta))
     err = ""
     for _ in range(tries):
         res = await adapter.run(Node(id="dream", kind="proposal"), prompt + (f"\nYour last reply was rejected: {err}\n" if err else ""),
@@ -132,18 +137,46 @@ def store_path() -> str:
     return os.path.join(graphtory_home(), "dream.json")
 
 
+class StoreError(Exception):
+    pass
+
+
+def _read_json(path: str):
+    with open(path) as f:
+        return json.load(f)
+
+
 def load_store() -> list[dict]:
+    """The adopted edits. A truncated or corrupt dream.json falls back to the .bak of the last good save (with a message
+    on stderr); with no usable backup it raises StoreError rather than silently returning nothing."""
+    path = store_path()
     try:
-        with open(store_path()) as f:
-            return json.load(f)
+        return _read_json(path)
     except FileNotFoundError:
         return []
+    except ValueError as e:
+        try:
+            rows = _read_json(path + ".bak")
+        except (OSError, ValueError):
+            raise StoreError(f"{path} is corrupt ({e}) and there is no usable {path}.bak; fix or delete it") from e
+        print(f"graphtory: {path} is corrupt ({e}); using the last good copy {path}.bak", file=sys.stderr)
+        return rows
 
 
 def save_store(rows: list[dict]) -> None:
-    os.makedirs(os.path.dirname(store_path()), exist_ok=True)
-    with open(store_path(), "w") as f:
-        json.dump(rows, f, indent=1)
+    """Atomic replace; the previous good file is kept as .bak. Callers doing read-modify-write hold store_lock()."""
+    path = store_path()
+    if os.path.exists(path):
+        try:
+            _read_json(path)
+            shutil.copyfile(path, path + ".bak")  # only a file that parses becomes the backup
+        except (OSError, ValueError):
+            pass
+    atomic_write(path, json.dumps(rows, indent=1))
+
+
+def store_lock():
+    return locked(store_path() + ".lock")
 
 
 def live_mean(runs: dict[str, list[dict]]) -> float:
@@ -160,12 +193,13 @@ def adopt(plan: Plan, c: Candidate, runs: dict, user: str = "", proof: str = "",
         keys = approvers()
         if not user or (keys is not None and not (keys.get(user) and hmac.compare_digest(adopt_proof(keys[user], sha), proof))):
             return {**v, "adopted": False, "reasons": v["reasons"] + [f"needs approval of {sha}: graphtory dream --adopt FILE --user NAME"]}
-    rows = load_store()
-    if any(r["sha"] == sha and r["active"] for r in rows):
-        return {**v, "adopted": False, "reasons": ["already adopted"]}
-    rows.append({"sha": sha, "ops": c.ops, "by": user or "auto", "at": time.time(), "active": True,
-                 "baseline": live_mean(runs) if runs else None, "seen": sorted(runs), "verdict": v["verdict"]})
-    save_store(rows)
+    with store_lock():
+        rows = load_store()
+        if any(r["sha"] == sha and r["active"] for r in rows):
+            return {**v, "adopted": False, "reasons": ["already adopted"]}
+        rows.append({"sha": sha, "ops": c.ops, "by": user or "auto", "at": time.time(), "active": True,
+                     "baseline": live_mean(runs) if runs else None, "seen": sorted(runs), "verdict": v["verdict"]})
+        save_store(rows)
     return {**v, "adopted": True, "sha": sha}
 
 
@@ -179,16 +213,28 @@ def current_plan(base: Plan) -> Plan:
 
 def confirm(sha: str, runs: dict, min_runs: int = 3) -> dict:
     """Live check: runs that started after adoption must not score worse than the baseline before it; if they do, revert."""
-    rows = load_store()
-    row = next((r for r in rows if r["sha"] == sha and r["active"]), None)
-    if row is None:
-        return {"status": "unknown", "reasons": [f"no active adopted edit {sha}"]}
-    live = {k: v for k, v in runs.items() if k not in row["seen"]}
-    if len(live) < min_runs or row["baseline"] is None:
-        return {"status": "waiting", "reasons": [f"{len(live)} of {min_runs} live runs since adoption"]}
-    now = live_mean(live)
-    if now > row["baseline"]:
-        row["active"] = False
-        save_store(rows)
-        return {"status": "reverted", "reasons": [f"live score {now:.1f} is worse than baseline {row['baseline']:.1f}; edit switched off"]}
+    with store_lock():
+        rows = load_store()
+        row = next((r for r in rows if r["sha"] == sha and r["active"]), None)
+        if row is None:
+            return {"status": "unknown", "reasons": [f"no active adopted edit {sha}"]}
+        live = {k: v for k, v in runs.items() if k not in row["seen"]}
+        if len(live) < min_runs or row["baseline"] is None:
+            return {"status": "waiting", "reasons": [f"{len(live)} of {min_runs} live runs since adoption"]}
+        now = live_mean(live)
+        if now > row["baseline"]:
+            row["active"] = False
+            save_store(rows)
+            return {"status": "reverted", "reasons": [f"live score {now:.1f} is worse than baseline {row['baseline']:.1f}; edit switched off"]}
     return {"status": "confirmed", "reasons": [f"live score {now:.1f} vs baseline {row['baseline']:.1f}"]}
+
+
+def revert(sha: str) -> bool:
+    with store_lock():
+        rows = load_store()
+        hit = [r for r in rows if r["sha"] == sha and r["active"]]
+        for r in hit:
+            r["active"] = False
+        if hit:
+            save_store(rows)
+    return bool(hit)

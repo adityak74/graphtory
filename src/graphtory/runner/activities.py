@@ -16,6 +16,7 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from graphtory.mcp_server import scoped_url
+from graphtory.repos import ensure_repo
 from graphtory.plan import Node, Signal
 from graphtory import skills as skill_lib
 from graphtory.plugins import CapExceeded, load_adapter
@@ -147,7 +148,7 @@ def _merge(repo: str, run_id: str) -> dict:
 @activity.defn(name="ensure_worktree")
 async def ensure_worktree(repo: str, run_id: str) -> str:
     _check_run_id(run_id)
-    return await asyncio.to_thread(_ensure_worktree, os.path.abspath(repo), run_id)
+    return await asyncio.to_thread(lambda: _ensure_worktree(ensure_repo(repo), run_id))
 
 
 @contextlib.asynccontextmanager
@@ -172,8 +173,9 @@ async def run_node(req: dict) -> dict:
 
 
 async def _run_node(req: dict) -> dict:
-    run_id, repo, nd = req["run_id"], os.path.abspath(req["repo"]), req["node"]
+    run_id, nd = req["run_id"], req["node"]
     _check_run_id(run_id)
+    repo = await asyncio.to_thread(ensure_repo, req["repo"])  # a URL becomes this worker's cached clone
     if nd["kind"] == "merge":
         return await asyncio.to_thread(_merge, repo, run_id)
     node = Node(**nd)
@@ -193,7 +195,7 @@ async def _run_node(req: dict) -> dict:
             header = (f"Graphtory run_id={run_id} node_id={node.id}. "
                       f"Use the graphtory MCP tools for prior outputs: call get_run_state with run_id=\"{run_id}\".\n\n")
             res = await load_adapter(node.agent).run(node, header + skill_text + node.prompt, wt,
-                                                                    scoped_url(req["mcp_url"], graphtory_home(), run_id))
+                                                                    scoped_url(os.environ.get("GRAPHTORY_MCP_URL") or req["mcp_url"], graphtory_home(), run_id))
         except CapExceeded as e:
             raise ApplicationError(str(e) or "cap exceeded", type="CapExceeded", non_retryable=True) from e
         err = await asyncio.to_thread(_commit, wt, node.id)
@@ -217,7 +219,7 @@ async def run_verify(req: dict) -> dict:
 async def _run_verify(req: dict) -> dict:
     _check_run_id(req["run_id"])
     signals = [Signal(**s) for s in req["node"].get("signals", [])]
-    repo = os.path.abspath(req["repo"])
+    repo = await asyncio.to_thread(ensure_repo, req["repo"])
     if os.environ.get("GRAPHTORY_CI_CMD") and _remote():  # an outside CI runs the signals
         results = await asyncio.to_thread(_verify_ci, req["run_id"], signals)
     elif _remote() and not os.path.isdir(repo):  # a build-pool machine: no local checkout, so fetch the branch
