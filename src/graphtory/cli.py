@@ -83,6 +83,9 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("skill-list")
     pr = sub.add_parser("prune", help="delete finished runs' events, cache and facts older than N days")
     pr.add_argument("--days", type=float, required=True)
+    gc = sub.add_parser("gc", help="remove worktrees older than N days for finished runs, and old build-pool checkouts/refs")
+    gc.add_argument("--days", type=float, required=True)
+    gc.add_argument("--repo", default=".")
     dr = sub.add_parser("dream")
     dr.add_argument("--candidate", help="JSON file of template edits; read-only offline evaluation, ships nothing")
     dr.add_argument("--propose", metavar="OUT", help="ask a model for a candidate from the recorded runs; writes OUT, changes nothing")
@@ -341,6 +344,17 @@ def main(argv: list[str] | None = None, client: Client | None = None) -> int:
             print(f"pruned {p.prune(args.days)} finished run(s) older than {args.days:g} days")
         finally:
             p.close()
+        return 0
+    if args.cmd == "gc":
+        from graphtory import gitops
+        from graphtory.projection import Projection
+        p = Projection(db_path())
+        try:
+            res = gitops.gc(os.path.abspath(args.repo), args.days, graphtory_home(),
+                            lambda rid: p.run_status(rid) in ("running", "paused", "waiting"))
+        finally:
+            p.close()
+        print(f"swept {len(res['worktrees'])} worktree(s), {len(res['refs'])} pool ref(s)")
         return 0
     if args.cmd == "approver-add":
         return _approver_add(args.name)

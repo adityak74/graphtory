@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -17,6 +18,7 @@ from temporalio.exceptions import ApplicationError
 
 from graphtory.mcp_server import scoped_url
 from graphtory.plan import Node, Signal
+from graphtory import gitops
 from graphtory import skills as skill_lib
 from graphtory.plugins import CapExceeded, load_adapter
 from graphtory.projection import Projection
@@ -44,6 +46,8 @@ def _git(*args, cwd=None) -> subprocess.CompletedProcess:
 
 
 def _ensure_worktree(repo: str, run_id: str) -> str:
+    # Disk: every run is a full checkout. For large repos use a partial clone (`git clone --filter=blob:none`) as the
+    # primary checkout so each `git worktree` only fetches the blobs it touches.
     path = os.path.join(repo, ".graphtory", "worktrees", run_id)
     if os.path.isdir(path):
         return path
@@ -60,6 +64,7 @@ def _ensure_worktree(repo: str, run_id: str) -> str:
     r = _git(*cmd, cwd=repo)
     if r.returncode:
         raise RuntimeError(f"git worktree add failed: {r.stderr}")
+    gitops.record_target(repo, run_id)  # the branch this run will land on, fixed at run start
     return path
 
 
@@ -95,8 +100,7 @@ def _remote() -> str:
 
 
 def _push(wt: str, run_id: str) -> str | None:
-    r = _git("push", "-f", "-q", _remote(), f"HEAD:refs/heads/graphtory/{run_id}", cwd=wt)
-    return (r.stderr + r.stdout)[-2000:] if r.returncode else None
+    return gitops.push_run(wt, run_id, _remote())
 
 
 def _verify_remote(run_id: str, signals: list) -> list:
@@ -107,13 +111,19 @@ def _verify_remote(run_id: str, signals: list) -> list:
     if not os.path.isdir(bare):
         _git("init", "--bare", "-q", bare)
     ref = f"refs/heads/graphtory/{run_id}"
-    r = _git("fetch", "-f", "-q", _remote(), f"+{ref}:{ref}", cwd=bare)
-    if r.returncode:
-        raise RuntimeError(f"cannot fetch {ref}: {r.stderr.strip()}")
-    _git("worktree", "remove", "--force", wt, cwd=bare)
-    r = _git("worktree", "add", "--detach", wt, ref, cwd=bare)
-    if r.returncode:
-        raise RuntimeError(f"git worktree add failed: {r.stderr}")
+    fetch = ["fetch", "-f", "-q"] + (["--filter=blob:none"] if os.environ.get("GRAPHTORY_PARTIAL_CLONE") == "1" else [])
+    with gitops.flock(base + ".lock"):  # one fetch/worktree-add at a time per remote
+        r = _git(*fetch, _remote(), f"+{ref}:{ref}", cwd=bare)
+        if r.returncode:
+            raise RuntimeError(f"cannot fetch {ref}: {r.stderr.strip()}")
+        _git("gc", "--auto", "-q", cwd=bare)
+        if os.path.lexists(wt):  # orphan from a crashed attempt
+            _git("worktree", "remove", "--force", wt, cwd=bare)
+            shutil.rmtree(wt, ignore_errors=True)
+        _git("worktree", "prune", cwd=bare)
+        r = _git("worktree", "add", "--detach", wt, ref, cwd=bare)
+        if r.returncode:
+            raise RuntimeError(f"git worktree add failed: {r.stderr}")
     try:
         return run_signals(signals, wt)
     finally:
@@ -137,11 +147,13 @@ def _verify_ci(run_id: str, signals: list) -> list:
 
 
 def _merge(repo: str, run_id: str) -> dict:
-    r = _git("merge", "--no-ff", "-m", f"graphtory merge {run_id}", f"graphtory/{run_id}", cwd=repo)
-    if r.returncode:
-        _git("merge", "--abort", cwd=repo)  # never leave the user's checkout mid-merge
-        return {"status": "fail", "output": (r.stderr + r.stdout)[-4000:]}
-    return {"status": "pass", "output": r.stdout[-4000:]}
+    return gitops.merge(repo, run_id)  # serialized, in a temp worktree, target branch only
+
+
+@activity.defn(name="cleanup_run")
+async def cleanup_run(repo: str, run_id: str, status: str = "") -> dict:
+    _check_run_id(run_id)
+    return await asyncio.to_thread(gitops.cleanup_run, os.path.abspath(repo), run_id, status)
 
 
 @activity.defn(name="ensure_worktree")
@@ -305,4 +317,4 @@ async def notify(msg: dict) -> None:
     log.info(line)
 
 
-ACTIVITIES = [run_node, run_verify, record_event, notify, ensure_worktree, verify_approval]
+ACTIVITIES = [run_node, run_verify, record_event, notify, ensure_worktree, verify_approval, cleanup_run]
