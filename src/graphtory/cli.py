@@ -65,6 +65,8 @@ def _parser() -> argparse.ArgumentParser:
     sa.add_argument("name")
     sa.add_argument("file")
     sub.add_parser("skill-list")
+    pr = sub.add_parser("prune", help="delete finished runs' events, cache and facts older than N days")
+    pr.add_argument("--days", type=float, required=True)
     dr = sub.add_parser("dream")
     dr.add_argument("--candidate", help="JSON file of template edits; read-only offline evaluation, ships nothing")
     dr.add_argument("--propose", metavar="OUT", help="ask a model for a candidate from the recorded runs; writes OUT, changes nothing")
@@ -300,6 +302,14 @@ def main(argv: list[str] | None = None, client: Client | None = None) -> int:
         from graphtory import skills
         for n, d in skills.describe():
             print(f"{n:<24}{skills.library()[n][0][:12]}  {d}")
+        return 0
+    if args.cmd == "prune":
+        from graphtory.projection import Projection
+        p = Projection(db_path())
+        try:
+            print(f"pruned {p.prune(args.days)} finished run(s) older than {args.days:g} days")
+        finally:
+            p.close()
         return 0
     if args.cmd == "approver-add":
         return _approver_add(args.name)

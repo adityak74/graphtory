@@ -6,7 +6,7 @@ import mimetypes
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from graphtory.projection import Projection
 from graphtory.runner.activities import approvers
@@ -17,6 +17,7 @@ _GATE = re.compile(r"^/api/runs/([A-Za-z0-9_.-]+)/gates/([A-Za-z0-9_.-]+)$")
 _USER = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _PROOF = re.compile(r"^[0-9a-f]{0,64}$")
 CLIP = 4000
+DEFAULT_LIMIT, MAX_LIMIT = 200, 1000
 MAX_BODY = 4096
 
 
@@ -39,7 +40,7 @@ def run_view(p: Projection, run_id: str) -> dict | None:
         e["data"] = {k: v for k, v in e["data"].items() if k not in ("output", "plan")}
     return {"run_id": run_id, "plan": plan, "states": p.node_states(run_id),
             "outputs": {k: clip(v) for k, v in p.outputs(run_id).items()},
-            "events": events, "status": next(r["status"] for r in p.runs() if r["run_id"] == run_id)}
+            "events": events, "status": p.run_status(run_id)}
 
 
 def make_server(db_path: str, port: int = 7802, signal=_temporal_signal) -> ThreadingHTTPServer:
@@ -47,10 +48,12 @@ def make_server(db_path: str, port: int = 7802, signal=_temporal_signal) -> Thre
         def log_message(self, *a):
             pass
 
-        def _send(self, code, body, ctype="application/json"):
+        def _send(self, code, body, ctype="application/json", etag=None):
             self.send_response(code)
             self.send_header("Content-Type", ctype + "; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
+            if etag:  # no-cache = revalidate every time, so an unchanged poll is a 304
+                self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache" if etag else "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:")
             self.end_headers()
@@ -114,20 +117,33 @@ def make_server(db_path: str, port: int = 7802, signal=_temporal_signal) -> Thre
         def do_GET(self):
             if not self._host_ok():
                 return self._send(403, b'{"error":"bad host"}')
-            path = urlsplit(self.path).path
+            u = urlsplit(self.path)
+            path = u.path
             if not path.startswith("/api/"):
                 return self._static(path)
             if path == "/api/config":
                 return self._send(200, json.dumps({"auth": approvers() is not None}).encode())
             p = Projection(db_path)
             try:
+                q = parse_qs(u.query)
+                try:
+                    limit = min(max(int(q.get("limit", [DEFAULT_LIMIT])[0]), 1), MAX_LIMIT)
+                    offset = max(int(q.get("offset", [0])[0]), 0)
+                except ValueError:
+                    return self._send(400, b'{"error":"bad limit or offset"}')
+                etag = f'"{p.change_token()}-{limit}-{offset}"'
+                same = self.headers.get("If-None-Match") == etag
                 if path == "/api/runs":
-                    return self._send(200, json.dumps(p.runs()).encode())
+                    if same:
+                        return self._send(304, b"", etag=etag)
+                    return self._send(200, json.dumps(p.runs(limit, offset)).encode(), etag=etag)
                 m = _RUN.match(path)
+                if m and same and p.run_status(m.group(1)):
+                    return self._send(304, b"", etag=etag)
                 view = run_view(p, m.group(1)) if m else None
                 if view is None:
                     return self._send(404, b'{"error":"not found"}')
-                return self._send(200, json.dumps(view).encode())
+                return self._send(200, json.dumps(view).encode(), etag=etag)
             finally:
                 p.close()
 
