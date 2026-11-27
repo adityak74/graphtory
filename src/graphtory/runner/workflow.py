@@ -33,7 +33,7 @@ class TaskWorkflow:
 
     @workflow.run
     async def run(self, plan_json: str, requester: str, solo: bool = False, repo: str = ".",
-                  mcp_url: str = "http://127.0.0.1:7801/mcp") -> str:
+                  mcp_url: str = "http://127.0.0.1:7801/mcp", build_queue: str = "") -> str:
         plan = Plan.model_validate_json(plan_json)
         self.nodes = {n.id: n for n in plan.nodes}
         self.edges = list(plan.edges)
@@ -54,7 +54,8 @@ class TaskWorkflow:
                 elif node.kind == "verify":
                     res = await workflow.execute_activity(
                         "run_verify", {"run_id": self.run_id, "node": node.model_dump(), "repo": repo},
-                        start_to_close_timeout=timedelta(minutes=30), retry_policy=_RETRY3)
+                        start_to_close_timeout=timedelta(minutes=30), retry_policy=_RETRY3,
+                        **({"task_queue": build_queue} if build_queue else {}))  # heavy test suites can run on a build pool
                     status, output = res["status"], res["results"]
                 else:
                     status, output = await self._run_node(node, repo, mcp_url, visits[nid])

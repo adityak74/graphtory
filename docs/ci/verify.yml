@@ -1,0 +1,20 @@
+# Put this on your DEFAULT branch as .github/workflows/verify.yml. Graphtory dispatches it from the default branch, so the
+# workflow definition is the one you reviewed; the agent's branch is only checked out as data. Never run verify from a
+# workflow file that lives on the agent's branch: the agent could edit it to pass.
+name: graphtory-verify
+run-name: graphtory-verify ${{ inputs.key }}
+on:
+  workflow_dispatch:
+    inputs:
+      branch: {required: true, type: string}
+      cmd: {required: true, type: string}
+      key: {required: true, type: string}
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: "${{ inputs.branch }}", persist-credentials: false}
+      - run: ${{ inputs.cmd }}   # the user's test command from the approved plan
