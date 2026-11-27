@@ -69,6 +69,13 @@ def _ensure_worktree(repo: str, run_id: str) -> str:
     if r.returncode:
         raise RuntimeError(f"git worktree add failed: {r.stderr}")
     gitops.record_target(repo, run_id)  # the branch this run will land on, fixed at run start
+    setup = os.environ.get("GRAPHTORY_SETUP_CMD")  # e.g. `uv sync`: on the host, outside the agent's sandbox, so it can reach the network
+    if setup:
+        r = subprocess.run(setup, shell=True, cwd=path, text=True, errors="replace", capture_output=True,
+                           timeout=float(os.environ.get("GRAPHTORY_SETUP_TIMEOUT_S") or 900))
+        if r.returncode:
+            _git("worktree", "remove", "--force", path, cwd=repo)  # else a Temporal retry finds the dir and skips setup
+            raise RuntimeError(f"GRAPHTORY_SETUP_CMD failed ({r.returncode}): {(r.stdout + r.stderr)[-500:]}")
     return path
 
 
