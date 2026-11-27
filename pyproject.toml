@@ -1,6 +1,6 @@
 [project]
 name = "graphtory"
-version = "0.1.0"
+version = "0.1.1"
 requires-python = ">=3.12"
 description = "Agent task graphs you can trust: prep, work, verify, loop. A validated graph, not the agent, decides what runs next, what must pass and who approves."
 readme = "README.md"
@@ -35,6 +35,9 @@ claude = "graphtory.adapters.claude:ClaudeAdapter"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/README.md", "/LICENSE", "/SPEC.md"]  # nothing else: no .claude, .playwright-mcp, paper
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/graphtory"]
