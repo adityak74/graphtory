@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from importlib import metadata
 
@@ -18,6 +19,7 @@ from temporalio.worker import Worker, WorkerDeploymentConfig, WorkerDeploymentVe
 from temporalio.common import VersioningBehavior
 
 from graphtory.mcp_server import build_server
+from graphtory.repos import repo_arg
 from graphtory.plan import Plan
 from graphtory import skills as skills_mod
 from graphtory.runner.activities import ACTIVITIES, approval_proof, approvers, db_path, graphtory_home
@@ -81,6 +83,8 @@ def _parser() -> argparse.ArgumentParser:
     sa.add_argument("name")
     sa.add_argument("file")
     sub.add_parser("skill-list")
+    for _n in ("skill-export", "skill-import"):
+        sub.add_parser(_n, help="sync skills + SOUL (current files and content-addressed stores) to/from DIR").add_argument("dir")
     pr = sub.add_parser("prune", help="delete finished runs' events, cache and facts older than N days")
     pr.add_argument("--days", type=float, required=True)
     gc = sub.add_parser("gc", help="remove worktrees older than N days for finished runs, and old build-pool checkouts/refs")
@@ -95,6 +99,8 @@ def _parser() -> argparse.ArgumentParser:
     dr.add_argument("--confirm", metavar="SHA", help="check live runs since adoption; switches the edit off if they score worse")
     dr.add_argument("--revert", metavar="SHA")
     dr.add_argument("--agent", default="claude")
+    dr.add_argument("--since", type=float, metavar="DAYS", help="only runs started in the last DAYS days")
+    dr.add_argument("--limit", type=int, default=5000, help="at most the N most recent runs (default 5000)")
     pl = sub.add_parser("plan")
     pl.add_argument("--repo", required=True)
     pl.add_argument("--title", required=True)
@@ -136,7 +142,7 @@ async def _amain(args, client: Client | None) -> int:
         wid = f"graphtory-{plan.task_id}"
         try:
             await client.start_workflow(
-                TaskWorkflow.run, args=[plan.model_dump_json(), _user(), args.solo, os.path.abspath(args.repo),
+                TaskWorkflow.run, args=[plan.model_dump_json(), _user(), args.solo, repo_arg(args.repo),
                                         "http://127.0.0.1:7801/mcp", args.build_queue, args.control_queue],
                 id=wid, task_queue=TASK_QUEUE, id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE)
         except WorkflowAlreadyStartedError:
@@ -234,15 +240,13 @@ def _dream(args) -> int:
 
     p = Projection(db_path())
     try:
-        runs = {r["run_id"]: p.events(r["run_id"]) for r in p.runs()}
+        meta = p.runs(limit=args.limit, since=time.time() - args.since * 86400 if args.since else None)
+        # events are only gathered for the commands that replay them; the report and --revert read one run at a time or none
+        runs = {} if args.revert or not (args.confirm or args.mine or args.candidate or args.adopt) else {r["run_id"]: p.events(r["run_id"]) for r in meta}
         base = D.current_plan(bugfix_plan("template", "template", "<test command>"))
         show = lambda v: print(f"verdict: {v['verdict']}\n" + "".join(f"- {x}\n" for x in v["reasons"]))
         if args.revert:
-            rows = D.load_store()
-            hit = [r for r in rows if r["sha"] == args.revert and r["active"]]
-            for r in hit:
-                r["active"] = False
-            D.save_store(rows)
+            hit = D.revert(args.revert)
             print("reverted" if hit else "no such active edit")
             return 0 if hit else 2
         if args.confirm:
@@ -278,7 +282,7 @@ def _dream(args) -> int:
             show(r)
             print(f"adopted {r['sha']}" if r["adopted"] else "not adopted")
             return 0 if r["adopted"] else 2
-        print(report(p), end="")
+        print(report(p, meta), end="")
     finally:
         p.close()
     return 0
@@ -288,7 +292,7 @@ def _plan(args) -> int:
     from graphtory.planner import PlanError, make_plan
 
     try:
-        plan = asyncio.run(make_plan(os.path.abspath(args.repo), args.title, args.test_cmd, args.agent))
+        plan = asyncio.run(make_plan(repo_arg(args.repo), args.title, args.test_cmd, args.agent))
     except PlanError as e:
         print(e, file=sys.stderr)
         return 2
@@ -328,6 +332,14 @@ def main(argv: list[str] | None = None, client: Client | None = None) -> int:
         from graphtory import skills
         try:
             print(f"{args.name}: {skills.add(args.name, open(args.file).read())}")
+        except (skills.SkillError, OSError) as e:
+            print(e, file=sys.stderr)
+            return 2
+        return 0
+    if args.cmd in ("skill-export", "skill-import"):
+        from graphtory import skills
+        try:
+            (skills.export_to if args.cmd == "skill-export" else skills.import_from)(args.dir)
         except (skills.SkillError, OSError) as e:
             print(e, file=sys.stderr)
             return 2
@@ -382,7 +394,7 @@ def main(argv: list[str] | None = None, client: Client | None = None) -> int:
                 print("empty prompt", file=sys.stderr)
                 return 2
             try:  # ponytail: plans in a throwaway clone; the plan gate still needs your approval
-                plan = args.plan = asyncio.run(make_plan(os.path.abspath(args.repo), text.splitlines()[0][:80],
+                plan = args.plan = asyncio.run(make_plan(repo_arg(args.repo), text.splitlines()[0][:80],
                                                          args.test_cmd, args.agent, task=text))
             except PlanError as e:
                 print(e, file=sys.stderr)
