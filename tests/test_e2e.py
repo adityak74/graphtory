@@ -59,7 +59,7 @@ def test_e2e_bugfix_run(tmp_path, monkeypatch, capsys):
     assert "verify" in capsys.readouterr().out
     p = Projection(str(tmp_path / "shared.db"))
     assert p.node_states(run_id)["verify"] == "pass"
-    assert (repo / ".graphtory" / "worktrees" / run_id).is_dir()
+    assert not (repo / ".graphtory" / "worktrees" / run_id).exists()  # cleanup_run removed it at run finish
 
 
 def test_invalid_plan_exits_2(tmp_path, monkeypatch):
