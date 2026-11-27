@@ -16,7 +16,7 @@ from graphtory.plan import Node, Signal
 from graphtory import skills as skill_lib
 from graphtory.plugins import CapExceeded, load_adapter
 from graphtory.projection import Projection
-from graphtory.verify import run_signals
+from graphtory.verify import SignalResult, run_signals
 
 log = logging.getLogger("graphtory")
 _GIT = ["git", "-c", "user.name=graphtory", "-c", "user.email=graphtory@localhost"]
@@ -84,6 +84,54 @@ def _commit(wt: str, node_id: str) -> str | None:
     return None
 
 
+def _remote() -> str:
+    """git URL both sides can reach (GRAPHTORY_REMOTE): the agent worker pushes each run's branch there, a build-pool
+    worker with no local checkout fetches it to verify."""
+    return os.environ.get("GRAPHTORY_REMOTE", "")
+
+
+def _push(wt: str, run_id: str) -> str | None:
+    r = _git("push", "-f", "-q", _remote(), f"HEAD:refs/heads/graphtory/{run_id}", cwd=wt)
+    return (r.stderr + r.stdout)[-2000:] if r.returncode else None
+
+
+def _verify_remote(run_id: str, signals: list) -> list:
+    """Fetch the run's branch into a cached bare clone, check it out detached, run the signals, throw the checkout away."""
+    base = os.path.join(graphtory_home(), "pool", hashlib.sha256(_remote().encode()).hexdigest()[:12])
+    bare, wt = base + ".git", os.path.join(base, "wt", run_id)
+    os.makedirs(base, exist_ok=True)
+    if not os.path.isdir(bare):
+        _git("init", "--bare", "-q", bare)
+    ref = f"refs/heads/graphtory/{run_id}"
+    r = _git("fetch", "-f", "-q", _remote(), f"+{ref}:{ref}", cwd=bare)
+    if r.returncode:
+        raise RuntimeError(f"cannot fetch {ref}: {r.stderr.strip()}")
+    _git("worktree", "remove", "--force", wt, cwd=bare)
+    r = _git("worktree", "add", "--detach", wt, ref, cwd=bare)
+    if r.returncode:
+        raise RuntimeError(f"git worktree add failed: {r.stderr}")
+    try:
+        return run_signals(signals, wt)
+    finally:
+        _git("worktree", "remove", "--force", wt, cwd=bare)
+
+
+def _verify_ci(run_id: str, signals: list) -> list:
+    """GRAPHTORY_CI_CMD hands each signal to an outside CI (GitHub Actions, Buildkite, Jenkins, any script): exit 0 = pass.
+    The branch was already pushed to GRAPHTORY_REMOTE. ponytail: no reruns, a CI run is too dear to repeat for flakiness."""
+    results = []
+    for s in signals:
+        env = {**os.environ, "GRAPHTORY_RUN_ID": run_id, "GRAPHTORY_BRANCH": f"graphtory/{run_id}",
+               "GRAPHTORY_SIGNAL_ID": s.id, "GRAPHTORY_SIGNAL_CMD": s.command}
+        try:
+            p = subprocess.run(os.environ["GRAPHTORY_CI_CMD"], shell=True, env=env, text=True, errors="replace",
+                               capture_output=True, timeout=s.timeout_s)
+            results.append(SignalResult(s.id, p.returncode == 0, False, (p.stdout + p.stderr)[-4000:]))
+        except subprocess.TimeoutExpired:
+            results.append(SignalResult(s.id, False, False, f"CI timeout after {s.timeout_s}s"))
+    return results
+
+
 def _merge(repo: str, run_id: str) -> dict:
     r = _git("merge", "--no-ff", "-m", f"graphtory merge {run_id}", f"graphtory/{run_id}", cwd=repo)
     if r.returncode:
@@ -124,6 +172,8 @@ async def run_node(req: dict) -> dict:
         except CapExceeded as e:
             raise ApplicationError(str(e) or "cap exceeded", type="CapExceeded", non_retryable=True) from e
         err = await asyncio.to_thread(_commit, wt, node.id)
+        if not err and _remote():
+            err = await asyncio.to_thread(_push, wt, run_id)
         if err:
             return {"status": "fail", "output": err}
         out = {"status": res.status, "output": res.output}
@@ -137,8 +187,14 @@ async def run_node(req: dict) -> dict:
 async def run_verify(req: dict) -> dict:
     _check_run_id(req["run_id"])
     signals = [Signal(**s) for s in req["node"].get("signals", [])]
-    wt = await ensure_worktree(os.path.abspath(req["repo"]), req["run_id"])
-    results = await asyncio.to_thread(run_signals, signals, wt)
+    repo = os.path.abspath(req["repo"])
+    if os.environ.get("GRAPHTORY_CI_CMD") and _remote():  # an outside CI runs the signals
+        results = await asyncio.to_thread(_verify_ci, req["run_id"], signals)
+    elif _remote() and not os.path.isdir(repo):  # a build-pool machine: no local checkout, so fetch the branch
+        results = await asyncio.to_thread(_verify_remote, req["run_id"], signals)
+    else:
+        wt = await ensure_worktree(repo, req["run_id"])
+        results = await asyncio.to_thread(run_signals, signals, wt)
     ok = bool(results) and all(r.passed for r in results)
     return {"status": "pass" if ok else "fail", "results": [dataclasses.asdict(r) for r in results]}
 

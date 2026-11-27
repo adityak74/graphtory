@@ -35,19 +35,27 @@ def _build_id() -> str:
         return "dev"
 
 
-def build_worker(client: Client, versioned: bool = True) -> Worker:
+def build_worker(client: Client, versioned: bool = True, queue: str = TASK_QUEUE, activities_only: bool = False,
+                 max_activities: int | None = None) -> Worker:
+    """activities_only = a build-pool worker: runs activities on `queue` but no workflows. max_activities caps how many
+    run at once on this machine; the rest wait in Temporal's queue instead of thrashing the box."""
     kw = {}
+    if max_activities:
+        kw["max_concurrent_activities"] = max_activities
     if versioned:
         kw["deployment_config"] = WorkerDeploymentConfig(
             version=WorkerDeploymentVersion("graphtory", _build_id()), use_worker_versioning=True,
             default_versioning_behavior=VersioningBehavior.PINNED)
-    return Worker(client, task_queue=TASK_QUEUE, workflows=[TaskWorkflow], activities=ACTIVITIES, **kw)
+    return Worker(client, task_queue=queue, workflows=[] if activities_only else [TaskWorkflow], activities=ACTIVITIES, **kw)
 
 
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser("graphtory")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("worker")
+    w = sub.add_parser("worker")
+    w.add_argument("--queue", default=TASK_QUEUE, help="task queue to serve (a build pool uses its own name)")
+    w.add_argument("--activities-only", action="store_true", help="serve activities only, for a build pool on another machine")
+    w.add_argument("--max-activities", type=int, help="most activities this worker runs at once")
     sub.add_parser("mcp")
     sub.add_parser("kill")
     ui = sub.add_parser("ui")
@@ -80,6 +88,7 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--plan", dest="plan_file", help="run a plan written by `graphtory plan` instead of the bug-fix template")
     r.add_argument("--agent", default="claude", choices=["claude", "fake"])
     r.add_argument("--solo", action="store_true")
+    r.add_argument("--build-queue", default="", help="run verify on this task queue (a build pool) instead of the agent worker")
     for name in ("show", "resume"):
         sub.add_parser(name).add_argument("run_id")
     a = sub.add_parser("approve")
@@ -98,13 +107,14 @@ async def _amain(args, client: Client | None) -> int:
         return await _kill(client)
     client = client or await Client.connect(os.environ.get("TEMPORAL_ADDRESS", "localhost:7233"))
     if cmd == "worker":
-        await build_worker(client).run()
+        await build_worker(client, queue=args.queue, activities_only=args.activities_only,
+                           max_activities=args.max_activities).run()
     elif cmd == "run":
         plan = args.plan
         wid = f"graphtory-{plan.task_id}"
         await client.start_workflow(
             TaskWorkflow.run, args=[plan.model_dump_json(), _user(), args.solo, os.path.abspath(args.repo),
-                                    "http://127.0.0.1:7801/mcp"], id=wid, task_queue=TASK_QUEUE)
+                                    "http://127.0.0.1:7801/mcp", args.build_queue], id=wid, task_queue=TASK_QUEUE)
         print(wid)
     elif cmd == "show":
         h = client.get_workflow_handle(args.run_id)
