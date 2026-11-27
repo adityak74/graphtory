@@ -1,5 +1,11 @@
+import uuid
 from graphtory.dsl import Graph
 from graphtory.plan import Plan, Signal
+
+def new_task_id() -> str:
+    """128-bit run id: matches the run_id regex and is a valid git branch name (8 hex chars collided at ~65k runs)."""
+    return uuid.uuid4().hex
+
 
 VERDICT = "End your reply with a final line `VERDICT: PASS` or `VERDICT: FAIL`."
 

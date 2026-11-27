@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import dataclasses
 import hashlib
 import hmac
@@ -149,8 +150,28 @@ async def ensure_worktree(repo: str, run_id: str) -> str:
     return await asyncio.to_thread(_ensure_worktree, os.path.abspath(repo), run_id)
 
 
+@contextlib.asynccontextmanager
+async def _heartbeats(every: float = 15.0):
+    """Beat while a long activity runs so a dead worker is noticed at heartbeat_timeout (60s), not start_to_close (1h)."""
+    async def beat():
+        while True:
+            with contextlib.suppress(RuntimeError):  # not inside an activity (unit tests call these directly)
+                activity.heartbeat()
+            await asyncio.sleep(every)
+    t = asyncio.create_task(beat())
+    try:
+        yield
+    finally:
+        t.cancel()
+
+
 @activity.defn(name="run_node")
 async def run_node(req: dict) -> dict:
+    async with _heartbeats():
+        return await _run_node(req)
+
+
+async def _run_node(req: dict) -> dict:
     run_id, repo, nd = req["run_id"], os.path.abspath(req["repo"]), req["node"]
     _check_run_id(run_id)
     if nd["kind"] == "merge":
@@ -189,6 +210,11 @@ async def run_node(req: dict) -> dict:
 
 @activity.defn(name="run_verify")
 async def run_verify(req: dict) -> dict:
+    async with _heartbeats():
+        return await _run_verify(req)
+
+
+async def _run_verify(req: dict) -> dict:
     _check_run_id(req["run_id"])
     signals = [Signal(**s) for s in req["node"].get("signals", [])]
     repo = os.path.abspath(req["repo"])
