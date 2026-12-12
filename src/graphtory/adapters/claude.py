@@ -118,5 +118,6 @@ class ClaudeAdapter:
         try:
             msgs = await asyncio.wait_for(collect(), limit)
         except asyncio.TimeoutError:
-            return AgentResult("fail", f"timed out after {limit:g}s (GRAPHTORY_NODE_TIMEOUT_S)")
+            # a stalled model is not a verdict on the code: RateLimited makes the workflow wait and retry this same node
+            raise RateLimited(f"model call timed out after {limit:g}s (GRAPHTORY_NODE_TIMEOUT_S)")
         return to_result(review, msgs)
