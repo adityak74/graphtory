@@ -33,7 +33,7 @@ def sh(cmd, cwd):
 
 async def main():
     tmp = Path(tempfile.mkdtemp())
-    env = {**os.environ, "GRAPHTORY_HOME": str(tmp / "home"), "GRAPHTORY_DB": str(tmp / "shared.db"),
+    env = {**os.environ, "GRAPHTORY_HOME": str(tmp / "home"), "GRAPHTORY_DB": str(tmp / "shared.db"), "GRAPHTORY_BUILD_ID": "demo",
            "PATH": f"{Path(sys.executable).parent}:{os.environ['PATH']}"}  # so `pytest -q` finds the venv's pytest
     os.environ.update(env)
     cli._user = lambda: "alice"
@@ -53,7 +53,7 @@ async def main():
         spawn(sys.executable, "-m", "graphtory.cli", "mcp")
         await asyncio.sleep(6)
         subprocess.run(["temporal", "worker", "deployment", "set-current-version", "--deployment-name", "graphtory",
-                        "--build-id", "0.1.0", "--yes"], env=env, check=True, capture_output=True)
+                        "--build-id", "demo", "--yes"], env=env, check=True, capture_output=True)
         client = await Client.connect("localhost:7233")
         t0 = time.time()
         steps = [("pytest -q   # the toy repo's test fails before the run", sh("pytest -q 2>&1 | tail -3", repo))]
