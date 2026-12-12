@@ -34,6 +34,8 @@ The slowest node was 115 s, which is why 600 s leaves room while still catching 
 
 **It knows its one machine.** `GRAPHTORY_MAX_MODEL_CALLS=1` keeps the model to one request at a time. Measured: three runs at once on one box were no faster than running them one after another, so run one at a time.
 
+**It serves fast on a Mac.** oMLX's own dashboard after a long session of Graphtory runs plus other traffic: 89% cache efficiency, 581.8 tok/s prompt processing (cached tokens excluded) and 55.4 tok/s generation on Qwen4-35B-A3B-4bit. These are session averages, not a benchmark; the clean single-run figures are in the guide.
+
 **You can see where time goes.** Every finished node records its wall seconds, and `scripts/local_bench.py` measures your own box.
 
 Setup, the three limits to set, measurements and what is not yet covered: [docs/local-models.md](docs/local-models.md). Tested on one model and one small task so far; other local models should work through the same adapter but are not measured.
