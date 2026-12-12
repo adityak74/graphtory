@@ -84,7 +84,7 @@ def build_options(node, workdir, mcp_url):
     from claude_agent_sdk import ClaudeAgentOptions, HookMatcher
 
     _require_tested_platform()
-    # The SDK sandbox confines Bash (writes to the worktree, no host reads, no network); it does not cover the
+    # The SDK sandbox confines Bash (writes to the worktree, no reads under $HOME, no network; other host paths stay readable); it does not cover the
     # file tools, so a PreToolUse hook denies those outside the worktree. Seatbelt-tested on macOS only.
     # env-only on purpose: a plan (and so the planner) cannot raise the per-node dollar cap
     budget = float(os.environ.get("GRAPHTORY_NODE_BUDGET_USD") or 0) or None
