@@ -18,14 +18,23 @@ Write the plan as code. Run it on [Temporal](https://temporal.io). Every agent s
 
 ![Graphtory architecture](docs/assets/architecture.png)
 
-## Built for Qwen4 on your own hardware
+## Running on a local model (Qwen4 on oMLX)
 
-Graphtory is tuned and tested against **Qwen4-35B-A3B-4bit served by oMLX**. The stock Claude adapter talks to any Anthropic-compatible server, so setup is environment variables only, with no fork and no proxy.
+Graphtory is tuned and tested against **Qwen4-35B-A3B-4bit served by oMLX**. The stock Claude adapter talks to any Anthropic-compatible server, so setup is environment variables only, with no fork and no proxy. No cloud bill, your code stays on your box, and a run can go unattended overnight.
 
-- **It finishes.** A full bug-fix graph (proposal to verify, 11 nodes, three gates) passed in 517 seconds on one Qwen4 server with no retries.
-- **A stuck model call can't stall the run.** Every call has a time limit (`GRAPHTORY_NODE_TIMEOUT_S`). A timeout is treated as a stall, not a verdict on the code, so Graphtory waits and retries the same node instead of looping back to rebuild.
-- **It knows its one machine.** `GRAPHTORY_MAX_MODEL_CALLS=1` keeps the model to one request at a time. Measured: three runs at once on one box were no faster than running them one after another, so run one at a time.
-- **You can see where time goes.** Every finished node records its wall seconds, and `scripts/local_bench.py` measures your own box.
+**It finishes.** A full bug-fix graph (proposal to verify, 11 nodes, three gates) passed in **517 seconds on one Qwen4 server with no retries**. Seconds per node:
+
+| proposal | context | build | review | adversarial review | pr | gates, merge, verify |
+|---|---|---|---|---|---|---|
+| 68 | 70 | 100 | 70 | 115 | 92 | under 1 each |
+
+The slowest node was 115 s, which is why 600 s leaves room while still catching a stall.
+
+**A stuck model call can't stall the run.** Every call has a time limit (`GRAPHTORY_NODE_TIMEOUT_S`). A timeout is treated as a stall, not a verdict on the code, so Graphtory waits and retries the same node instead of looping back to rebuild.
+
+**It knows its one machine.** `GRAPHTORY_MAX_MODEL_CALLS=1` keeps the model to one request at a time. Measured: three runs at once on one box were no faster than running them one after another, so run one at a time.
+
+**You can see where time goes.** Every finished node records its wall seconds, and `scripts/local_bench.py` measures your own box.
 
 Setup, the three limits to set, measurements and what is not yet covered: [docs/local-models.md](docs/local-models.md). Tested on one model and one small task so far; other local models should work through the same adapter but are not measured.
 
