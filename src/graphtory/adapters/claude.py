@@ -34,6 +34,9 @@ def to_result(review: bool, messages) -> AgentResult:
         return AgentResult("fail", out or "no result message from SDK")
     cost = final.total_cost_usd or 0.0
     if final.is_error:
+        # a reply cut off by the output-token cap says nothing about the code; retry the same node, don't fail the run
+        if "output token maximum" in (final.result or "") + out:
+            raise RateLimited("model reply exceeded the output token cap (CLAUDE_CODE_MAX_OUTPUT_TOKENS)")
         return AgentResult("fail", out or "; ".join(final.errors or []) or final.result or final.subtype, cost)
     return AgentResult(parse_verdict(out) if review else "pass", out, cost)
 

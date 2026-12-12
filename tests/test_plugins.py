@@ -66,6 +66,8 @@ def test_to_result():
         to_result(False, _msgs(error="billing_error"))
     with pytest.raises(CapExceeded, match="http 429"):
         to_result(False, _msgs(is_error=True, api_error_status=429))
+    with pytest.raises(CapExceeded, match="output token cap"):  # a cut-off reply is retried, not a failed build
+        to_result(False, _msgs("", is_error=True, result="API Error: Claude's response exceeded the 8000 output token maximum."))
 
 
 def test_claude_options(monkeypatch):
