@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 import sys
@@ -110,5 +111,12 @@ class ClaudeAdapter:
 
         review = node.kind in REVIEW_KINDS
         options = build_options(node, workdir, mcp_url)
-        msgs = [m async for m in query(prompt=prompt + (SUFFIX if review else ""), options=options)]
+        async def collect():
+            return [m async for m in query(prompt=prompt + (SUFFIX if review else ""), options=options)]
+
+        limit = float(os.environ.get("GRAPHTORY_NODE_TIMEOUT_S") or 1800)  # same knob as the CLI adapters
+        try:
+            msgs = await asyncio.wait_for(collect(), limit)
+        except asyncio.TimeoutError:
+            return AgentResult("fail", f"timed out after {limit:g}s (GRAPHTORY_NODE_TIMEOUT_S)")
         return to_result(review, msgs)

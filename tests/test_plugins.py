@@ -93,6 +93,25 @@ def test_claude_options(monkeypatch):
     assert o.sandbox["filesystem"]["allowRead"] == ["/wd"] and o.hooks["PreToolUse"]
 
 
+def test_claude_call_that_never_returns_fails_the_node(monkeypatch):
+    """A local model can generate for minutes; the call must end as a failed node, not hold a model slot forever."""
+    import asyncio
+
+    import claude_agent_sdk
+
+    import graphtory.adapters.claude as C
+    from graphtory.plan import Node
+
+    async def hang(prompt, options):
+        await asyncio.sleep(30)
+        yield
+
+    monkeypatch.setattr(claude_agent_sdk, "query", hang)
+    monkeypatch.setenv("GRAPHTORY_NODE_TIMEOUT_S", "0.2")
+    res = asyncio.run(C.ClaudeAdapter().run(Node(id="b", kind="build"), "go", "/wd", "http://m/mcp"))
+    assert res.status == "fail" and "GRAPHTORY_NODE_TIMEOUT_S" in res.output
+
+
 def test_file_tools_cannot_leave_the_worktree(tmp_path):
     import os
 
