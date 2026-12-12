@@ -81,6 +81,7 @@ class TaskWorkflow:
             self.current, node = nid, self.nodes[nid]
             visits[nid] = visits.get(nid, 0) + 1
             self._emit("node_started", nid, {})
+            t0 = workflow.time()
             await self._flush()
             output = None
             try:
@@ -100,7 +101,7 @@ class TaskWorkflow:
                 return await self._finish("fail")
             if self.killed:
                 return await self._finish("killed")
-            self._emit("node_finished", nid, {"status": status, "output": output})
+            self._emit("node_finished", nid, {"status": status, "output": output, "secs": round(workflow.time() - t0, 1)})
             # a rejection never rides an `always` edge, so a gate with no `rejected` edge ends the run
             edge = next((e for e in self.edges if e.src == nid and
                          (e.when == status or (e.when == "always" and status != "rejected"))), None)

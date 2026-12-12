@@ -24,7 +24,7 @@ Coding agents are good at writing code and bad at knowing when they are done. Gr
 - **Verification is not the agent's opinion.** A verify node runs real code (tests, lint, types) in the run's worktree, reruns to catch flaky tests, and only a clean pass counts.
 - **Loops are capped, not infinite.** Hit a loop cap or a model credit cap and the run pauses and notifies. `resume` continues it.
 - **Durable by default.** Temporal events are the source of truth. LLM steps are cached by run, node and visit, so a worker restart never pays for the same step twice.
-- **Any agent, per node.** Agents are plugins behind one small contract. Claude ships today; others are an entry point away.
+- **Any agent, per node.** Agents are plugins behind one small contract. Claude ships today; others are an entry point away. Local models work too: point the Claude adapter at an Anthropic-compatible server such as oMLX (tested with Qwen4-35B), see [docs/local-models.md](docs/local-models.md).
 - **You can stop it.** `graphtory kill` signals every run and revokes deploy credentials first, even if Temporal is down.
 
 ## How it works

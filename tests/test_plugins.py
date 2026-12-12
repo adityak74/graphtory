@@ -93,6 +93,27 @@ def test_claude_options(monkeypatch):
     assert o.sandbox["filesystem"]["allowRead"] == ["/wd"] and o.hooks["PreToolUse"]
 
 
+def test_claude_call_that_never_returns_is_a_transient_stall_not_a_code_failure(monkeypatch):
+    """A local model can stall for minutes. The call must end (not hold a model slot forever) and must read as
+    RateLimited, so the workflow retries the same node on a timer instead of looping the run back to build."""
+    import asyncio
+
+    import claude_agent_sdk
+
+    import graphtory.adapters.claude as C
+    from graphtory.plan import Node
+    from graphtory.plugins import RateLimited
+
+    async def hang(prompt, options):
+        await asyncio.sleep(30)
+        yield
+
+    monkeypatch.setattr(claude_agent_sdk, "query", hang)
+    monkeypatch.setenv("GRAPHTORY_NODE_TIMEOUT_S", "0.2")
+    with pytest.raises(RateLimited, match="GRAPHTORY_NODE_TIMEOUT_S"):
+        asyncio.run(C.ClaudeAdapter().run(Node(id="b", kind="build"), "go", "/wd", "http://m/mcp"))
+
+
 def test_file_tools_cannot_leave_the_worktree(tmp_path):
     import os
 
