@@ -147,4 +147,7 @@ def make_server(db_path: str, port: int = 7802, signal=_temporal_signal) -> Thre
             finally:
                 p.close()
 
-    return ThreadingHTTPServer(("127.0.0.1", port), H)  # ponytail: localhost only, no auth; it is read-only
+    class Server(ThreadingHTTPServer):
+        request_queue_size = 128  # the default of 5 overflows on a burst of quick connections and the client gets a reset
+
+    return Server(("127.0.0.1", port), H)  # ponytail: localhost only, no auth; it is read-only
