@@ -9,21 +9,20 @@ repo, `--agent claude`) at the same time, approves every gate, and prints wall t
 fixed, and the seconds each node took. Compare GRAPHTORY_MAX_MODEL_CALLS=1, 2, 4 to find what one box can take.
 Needs the `temporal` CLI. See docs/local-models.md.
 """
-import asyncio, contextlib, io, os, socket, subprocess, sys, tempfile, time
+import asyncio, os, signal, socket, subprocess, sys, tempfile, time
 from pathlib import Path
 
 from temporalio.client import Client
 
 
-import graphtory.cli as cli
 from graphtory.runner.workflow import TaskWorkflow
 
 
 def call(argv):
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        assert cli.main(argv) == 0, argv
-    return buf.getvalue().strip()
+    """The CLI in a subprocess: redirect_stdout is process-wide, so threads calling cli.main at once clobber each other."""
+    r = subprocess.run([sys.executable, "-m", "graphtory.cli", *argv], capture_output=True, text=True)
+    assert r.returncode == 0, (argv, r.stdout, r.stderr)
+    return r.stdout.strip()
 
 
 def sh(cmd, cwd):
@@ -53,7 +52,7 @@ async def main():
     tmp=Path(tempfile.mkdtemp())
     env={**os.environ,"GRAPHTORY_HOME":str(tmp/"home"),"GRAPHTORY_DB":str(tmp/"shared.db"),"GRAPHTORY_BUILD_ID":"demo",
          "PATH":f"{Path(sys.executable).parent}:{os.environ['PATH']}"}
-    os.environ.update(env); cli._user=lambda:"alice"
+    os.environ.update(env)
     repos=[mkrepo(tmp,i) for i in range(N)]
     procs=[]
     spawn=lambda *a: procs.append(subprocess.Popen(a,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL))
@@ -73,4 +72,5 @@ async def main():
         for rid,n,secs in db.execute("select run_id,node_id,json_extract(data,'$.secs') from events where type='node_finished' and json_extract(data,'$.secs') is not null"): print("  node",rid[-6:],n,secs)
     finally:
         for p in procs: p.terminate()
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # so the finally below reaps Temporal and the worker
 asyncio.run(main())
