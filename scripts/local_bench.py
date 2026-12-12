@@ -9,7 +9,7 @@ repo, `--agent claude`) at the same time, approves every gate, and prints wall t
 fixed, and the seconds each node took. Compare GRAPHTORY_MAX_MODEL_CALLS=1, 2, 4 to find what one box can take.
 Needs the `temporal` CLI. See docs/local-models.md.
 """
-import asyncio, os, signal, socket, subprocess, sys, tempfile, time
+import asyncio, contextlib, os, signal, socket, subprocess, sys, tempfile, time
 from pathlib import Path
 
 from temporalio.client import Client
@@ -49,13 +49,15 @@ async def one(client,i,repo,t0):
     return rid,r,int(time.time()-t0)
 
 async def main():
+    # SIGTERM cancels this task so the finally below reaps Temporal, the worker and the agents
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     tmp=Path(tempfile.mkdtemp())
     env={**os.environ,"GRAPHTORY_HOME":str(tmp/"home"),"GRAPHTORY_DB":str(tmp/"shared.db"),"GRAPHTORY_BUILD_ID":"demo",
          "PATH":f"{Path(sys.executable).parent}:{os.environ['PATH']}"}
     os.environ.update(env)
     repos=[mkrepo(tmp,i) for i in range(N)]
     procs=[]
-    spawn=lambda *a: procs.append(subprocess.Popen(a,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL))
+    spawn=lambda *a: procs.append(subprocess.Popen(a,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True))  # own process group, so cleanup reaches the agents too
     try:
         spawn("temporal","server","start-dev","--headless","--db-filename",str(tmp/"t.db"))
         while socket.socket().connect_ex(("127.0.0.1",7233)): await asyncio.sleep(0.5)
@@ -71,6 +73,7 @@ async def main():
         db=sqlite3.connect(str(tmp/"shared.db"))
         for rid,n,secs in db.execute("select run_id,node_id,json_extract(data,'$.secs') from events where type='node_finished' and json_extract(data,'$.secs') is not null"): print("  node",rid[-6:],n,secs)
     finally:
-        for p in procs: p.terminate()
-signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # so the finally below reaps Temporal and the worker
+        for p in procs:  # the worker shuts down gracefully (it waits for a running agent), so do not wait on it
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGKILL)
 asyncio.run(main())
