@@ -6,6 +6,8 @@
 
 Write the plan as code. Run it on [Temporal](https://temporal.io). Every agent step is cached, every gate is a human, and nothing passes until its signals say so.
 
+**Tuned for local models: built and tested on Qwen4 running on your own machine.** No cloud bill, your code stays on your box, and a run can go unattended overnight.
+
 [Spec](SPEC.md) · [Architecture](#architecture) · [Quickstart](#quickstart) · [Known limits](#known-limits)
 
 </div>
@@ -15,6 +17,17 @@ Write the plan as code. Run it on [Temporal](https://temporal.io). Every agent s
 <p align="center"><sub>A real run with real Claude on a toy repo: the agent fixes <code>a - b</code> to <code>a + b</code>, three gates are approved, the branch merges to <code>main</code> and verify passes (about a minute of wall clock). The GIF is the captured output. Regenerate with <code>uv run --with pillow python docs/demo/record_real.py</code>; <code>docs/demo/record.py</code> does the same with the scripted <code>fake</code> agent.</sub></p>
 
 ![Graphtory architecture](docs/assets/architecture.png)
+
+## Built for Qwen4 on your own hardware
+
+Graphtory is tuned and tested against **Qwen4-35B-A3B-4bit served by oMLX**. The stock Claude adapter talks to any Anthropic-compatible server, so setup is environment variables only, with no fork and no proxy.
+
+- **It finishes.** A full bug-fix graph (proposal to verify, 11 nodes, three gates) passed in 517 seconds on one Qwen4 server with no retries.
+- **A stuck model call can't stall the run.** Every call has a time limit (`GRAPHTORY_NODE_TIMEOUT_S`). A timeout is treated as a stall, not a verdict on the code, so Graphtory waits and retries the same node instead of looping back to rebuild.
+- **It knows its one machine.** `GRAPHTORY_MAX_MODEL_CALLS=1` keeps the model to one request at a time. Measured: three runs at once on one box were no faster than running them one after another, so run one at a time.
+- **You can see where time goes.** Every finished node records its wall seconds, and `scripts/local_bench.py` measures your own box.
+
+Setup, the three limits to set, measurements and what is not yet covered: [docs/local-models.md](docs/local-models.md). Tested on one model and one small task so far; other local models should work through the same adapter but are not measured.
 
 ## Why
 
