@@ -53,7 +53,18 @@ The slowest node was 115 s, which is why 600 s leaves room while still catching 
 
 Server-side (oMLX's own counters): the model held about 33.8 GB, 83% of prompt tokens were cache hits, and the averages were about 700 tokens/s for prefill and 64-69 tokens/s for generation.
 
-CONCURRENCY_PLACEHOLDER
+## Running several runs at once on one box
+
+We tried three runs at the same time against one model server, two ways. Neither beat running them one after another (3 x 517 s, about 26 min):
+
+| Setup | Result |
+|---|---|
+| 3 runs, `GRAPHTORY_MAX_MODEL_CALLS=1`, 300 s timeout | one run merged (about 36 min); the other two kept timing out and looping |
+| 3 runs, `GRAPHTORY_MAX_MODEL_CALLS=3`, 600 s timeout | one run merged in 21.5 min (alone: 8.6 min); after 30 min the other two had not finished, each stuck in repeated 600 s timeouts; stopped there |
+
+On a single run, no node came near a timeout (0 of about 20 model nodes). With three runs, about 8 of about 35 hit one. We did not establish why: overlap may make a stall more likely, or it may be chance. So on one machine we recommend `GRAPHTORY_MAX_MODEL_CALLS=1` and one run at a time. We have not tried more than one model server; if you want more parallel agents, that is the direction to test, not more slots on one server.
+
+When a call does time out, the retry handles it: the same node is tried again after a back-off, up to 6 times, and then the run pauses for a human (`graphtory resume`). In both experiments every timeout was retried this way and none looped a run back to build.
 
 ## Measure your own box
 
