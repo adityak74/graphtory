@@ -2,45 +2,80 @@
 
 # Graphtory
 
-**Agent task graphs you can trust: prep, work, verify, loop.**
+**The software factory for local AI.**
 
-Write the plan as code. Run it on [Temporal](https://temporal.io). Every agent step is cached, every gate is a human, and nothing passes until its signals say so.
+Run coding agents as durable task graphs on your own hardware. Plans are code, every gate is a human, nothing passes until real tests say so. Built and tested on **Qwen4** with [oMLX](https://github.com/jundot/omlx).
 
-**Tuned for local models: built and tested on Qwen4 running on your own machine.** No cloud bill, your code stays on your box, and a run can go unattended overnight.
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Spec](SPEC.md) · [Architecture](#architecture) · [Quickstart](#quickstart) · [Known limits](#known-limits)
+[Run on Qwen4](#run-on-qwen4-in-five-minutes) · [Results](#what-we-measured) · [Enterprise controls](#built-for-teams-that-have-to-answer-for-it) · [Quickstart](#quickstart) · [Architecture](#how-it-works) · [Known limits](#known-limits)
 
 </div>
 
-<p align="center"><img src="docs/assets/demo-claude.gif" alt="A Graphtory bug-fix run with real Claude: failing test, three gates approved, merged, verify passes" width="820"></p>
+<p align="center"><img src="docs/assets/demo-claude.gif" alt="A Graphtory bug-fix run: failing test, three gates approved, merged, verify passes" width="820"></p>
 
-<p align="center"><sub>A real run with real Claude on a toy repo: the agent fixes <code>a - b</code> to <code>a + b</code>, three gates are approved, the branch merges to <code>main</code> and verify passes (about a minute of wall clock). The GIF is the captured output. Regenerate with <code>uv run --with pillow python docs/demo/record_real.py</code>; <code>docs/demo/record.py</code> does the same with the scripted <code>fake</code> agent.</sub></p>
+<p align="center"><sub>A real run on a toy repo: the agent fixes <code>a - b</code> to <code>a + b</code>, three gates are approved, the branch merges to <code>main</code> and verify passes. The GIF is the captured output (recorded with Claude as the agent; the Qwen4 numbers are below). Regenerate with <code>uv run --with pillow python docs/demo/record_real.py</code>; <code>docs/demo/record.py</code> does the same with the scripted <code>fake</code> agent.</sub></p>
 
 ![Graphtory architecture](docs/assets/architecture.png)
 
-## Running on a local model (Qwen4 on oMLX)
+## Why local
 
-Graphtory is tuned and tested against **Qwen4-35B-A3B-4bit served by oMLX**. The stock Claude adapter talks to any Anthropic-compatible server, so setup is environment variables only, with no fork and no proxy. No cloud bill, your code stays on your box, and a run can go unattended overnight.
+- **Your code never leaves the machine.** Every node (proposal, context, build, review, adversarial review, PR) runs on the model you host. No code goes to a model vendor.
+- **No per-token bill.** Run it all night. The `usd` Graphtory records is Claude list pricing applied to your local token counts, so it shows what the run would have cost, not what you spent.
+- **Unattended by design.** Local models stall and ramble. Graphtory bounds every call, retries a stall on a timer without redoing finished work, and pauses for a human when a cap is hit, so a run you leave overnight ends in a known state.
+- **No fork, no proxy.** Graphtory's Claude adapter runs the Claude Code harness, which speaks the Anthropic Messages API. oMLX serves that API, so setup is environment variables.
 
-**It finishes.** A full bug-fix graph (proposal to verify, 11 nodes, three gates) passed in **517 seconds on one Qwen4 server with no retries**. Seconds per node:
+## Run on Qwen4 in five minutes
+
+Needs Python 3.12+, [uv](https://docs.astral.sh/uv/), the [Temporal CLI](https://docs.temporal.io/cli), and an oMLX server with `Qwen4-35B-A3B-4bit` loaded.
+
+```bash
+git clone https://github.com/adityak74/graphtory && cd graphtory && uv sync
+temporal server start-dev &                          # Temporal on localhost:7233
+
+export ANTHROPIC_BASE_URL=http://HOST:8000           # your oMLX server
+export ANTHROPIC_API_KEY=...                         # its API key
+export ANTHROPIC_MODEL=Qwen4-35B-A3B-4bit
+export ANTHROPIC_DEFAULT_SONNET_MODEL=$ANTHROPIC_MODEL
+export ANTHROPIC_DEFAULT_HAIKU_MODEL=$ANTHROPIC_MODEL
+export ANTHROPIC_DEFAULT_OPUS_MODEL=$ANTHROPIC_MODEL
+export GRAPHTORY_NODE_TIMEOUT_S=600                  # end a stuck model call
+export CLAUDE_CODE_MAX_OUTPUT_TOKENS=8000            # cap one reply
+export GRAPHTORY_MAX_MODEL_CALLS=1                   # one request at a time on one box
+
+uv run graphtory worker &  uv run graphtory mcp &  uv run graphtory ui &
+uv run graphtory run --repo PATH --title "fix the failing test" \
+    --test-cmd "pytest -q" --agent claude --solo
+```
+
+Approve the three gates from the board at http://127.0.0.1:7802 or with `graphtory approve`. The full guide, with what each setting does and what is not yet covered, is [docs/local-models.md](docs/local-models.md).
+
+## What we measured
+
+Qwen4-35B-A3B-4bit on oMLX 0.8.6, Apple Silicon, one bug-fix task.
+
+| Measure | Result |
+|---|---|
+| Full graph, proposal to verify (11 nodes, three gates) | **517 s wall, all nodes passed, no retries** |
+| Slowest node | 115 s (adversarial review) |
+| oMLX prompt processing / generation | about 700 / 64 to 69 tok/s on a single run; 581.8 / 55.4 tok/s session average with other traffic |
+| Prompt cache efficiency | 83% on the single run, 89% over the longer session |
+
+Seconds per node on the 517 s run:
 
 | proposal | context | build | review | adversarial review | pr | gates, merge, verify |
 |---|---|---|---|---|---|---|
 | 68 | 70 | 100 | 70 | 115 | 92 | under 1 each |
 
-The slowest node was 115 s, which is why 600 s leaves room while still catching a stall.
+What we learned, and what Graphtory now does about it:
 
-**A stuck model call can't stall the run.** Every call has a time limit (`GRAPHTORY_NODE_TIMEOUT_S`). A timeout is treated as a stall, not a verdict on the code, so Graphtory waits and retries the same node instead of looping back to rebuild.
+- **A stalled call can't stall the run.** `GRAPHTORY_NODE_TIMEOUT_S` ends a call that never returns. The node raises `RateLimited`, the workflow waits on a durable timer and retries the same node, and after 6 waits it pauses for a human. A stall costs minutes, not a rebuild. Seen in live runs: a 600 s timeout, a 37 s wait, then the same node ran again.
+- **One machine, one model.** Three runs at once on one box were not faster than three in a row (about 26 minutes serial; with three at once one run finished in 21.5 minutes and the others were still timing out at 30). Run one at a time with `GRAPHTORY_MAX_MODEL_CALLS=1`.
+- **You can see where time goes.** Every finished node records its wall seconds, and `scripts/local_bench.py` measures your own box.
 
-**It knows its one machine.** `GRAPHTORY_MAX_MODEL_CALLS=1` keeps the model to one request at a time. Measured: three runs at once on one box were no faster than running them one after another, so run one at a time.
+Honest scope: one model and one small task so far. Other local models should work through the same adapter but are not measured, and the three-at-once result is for one server.
 
-**It serves fast on a Mac.** oMLX's own dashboard after a long session of Graphtory runs plus other traffic: 89% cache efficiency, 581.8 tok/s prompt processing (cached tokens excluded) and 55.4 tok/s generation on Qwen4-35B-A3B-4bit. These are session averages, not a benchmark; the clean single-run figures are in the guide.
-
-**You can see where time goes.** Every finished node records its wall seconds, and `scripts/local_bench.py` measures your own box.
-
-Setup, the three limits to set, measurements and what is not yet covered: [docs/local-models.md](docs/local-models.md). Tested on one model and one small task so far; other local models should work through the same adapter but are not measured.
-
-## Why
+## Why a graph
 
 Coding agents are good at writing code and bad at knowing when they are done. Graphtory puts the agent inside a graph that decides that for it:
 
@@ -50,6 +85,22 @@ Coding agents are good at writing code and bad at knowing when they are done. Gr
 - **Durable by default.** Temporal events are the source of truth. LLM steps are cached by run, node and visit, so a worker restart never pays for the same step twice.
 - **Any agent, per node.** Agents are plugins behind one small contract. Claude ships today; others are an entry point away. Local models work too: point the Claude adapter at an Anthropic-compatible server such as oMLX (tested with Qwen4-35B), see [docs/local-models.md](docs/local-models.md).
 - **You can stop it.** `graphtory kill` signals every run and revokes deploy credentials first, even if Temporal is down.
+
+## Built for teams that have to answer for it
+
+Everything below exists today and is covered by tests.
+
+| Need | What Graphtory does |
+|---|---|
+| **Approvals you can audit** | Plan, merge and deploy gates are human. With `graphtory approver-add`, each approval carries an HMAC of the approver's token for that run, node and decision; forged, borrowed or missing proofs are ignored and logged. |
+| **A record of what happened** | Temporal event history is the source of truth. A rebuildable SQLite projection feeds the board and `graphtory dream`, a read-only morning report from run history. |
+| **Survives restarts** | Runs are durable Temporal workflows. Agent steps are cached by run, node and visit, so a worker restart never repeats a finished step. |
+| **Bounded blast radius** | The agent works in a git worktree per run. Bash runs in the SDK sandbox (writes only to the worktree, no network, no host reads), file tools are denied outside the worktree, and host secrets are blanked from the agent's environment. |
+| **Hard stops** | Loop caps (clamped to 5), credit caps and node timeouts pause the run and notify. `graphtory kill` stops every run and revokes deploy credentials first, even if Temporal is down. |
+| **Verification that is not the agent's opinion** | Verify runs only your `--test-cmd`, reruns to catch flaky tests, and only a clean pass counts. |
+| **Replaceable agents** | Agents are plugins behind one small contract, chosen per node. |
+
+Read [Known limits](#known-limits) before a pilot: gate authentication is opt-in, the sandbox is verified on macOS only, and Temporal's own access control is yours to configure.
 
 ## How it works
 
@@ -121,7 +172,7 @@ For feature work, `graphtory plan` has an agent design the graph in a throwaway 
 
 ## Status
 
-**v0.1, early.** The bug-fix flow runs end to end against real activities, and the workflow, projection, activities, validator and CLI are covered by 126 tests. It has passed with real Claude on toy repos. Proven with a real model: a forced review failure; an unforced adversarial-review failure that looped back to build; an unforced verify failure (strict tests hidden from the agent) that looped back to build and then passed; and a planner-designed two-build plan run end to end. Each run used a live dev server and the versioned worker, with gates approved by hand or from the board. Not yet proven: loop caps and `resume` against a real model, three or more builds, and a long run. Feature work has started (`graphtory plan`); a board ships (`graphtory ui`): a live dashboard, and gates can be approved from it or the CLI. Dream mode has its first slice (`graphtory dream`, a read-only report); the optimizer, replay and auto-revert, and full apps, are next. See [SPEC.md](SPEC.md) for the design and the open gaps.
+**v0.1, early.** The bug-fix flow runs end to end against real activities, and the workflow, projection, activities, validator and CLI are covered by 258 tests. It has passed with real Claude on toy repos. Proven with a real model: a forced review failure; an unforced adversarial-review failure that looped back to build; an unforced verify failure (strict tests hidden from the agent) that looped back to build and then passed; and a planner-designed two-build plan run end to end. Each run used a live dev server and the versioned worker, with gates approved by hand or from the board. Not yet proven: loop caps and `resume` against a real model, three or more builds, and a long run. Feature work has started (`graphtory plan`); a board ships (`graphtory ui`): a live dashboard, and gates can be approved from it or the CLI. Dream mode has its first slice (`graphtory dream`, a read-only report); the optimizer, replay and auto-revert, and full apps, are next. See [SPEC.md](SPEC.md) for the design and the open gaps.
 
 ## Known limits
 
