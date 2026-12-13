@@ -35,7 +35,7 @@ The `usd` cost Graphtory records is Claude list pricing applied to your local to
 
 | Variable | What it bounds | Default | Local advice |
 |---|---|---|---|
-| `GRAPHTORY_NODE_TIMEOUT_S` | One agent call (a whole node's model session) | 1800 | 3600 for a real repo (600 suits a toy) |
+| `GRAPHTORY_NODE_TIMEOUT_S` | One agent call (a whole node's model session), at most 14400 | 1800 | 3600 for a real repo (600 suits a toy) |
 | `CLAUDE_CODE_MAX_OUTPUT_TOKENS` | One model reply | the harness's own | 32000 |
 | `GRAPHTORY_MAX_MODEL_CALLS` | Concurrent agent calls per worker process | 8 | 1 for one GPU (see below) |
 

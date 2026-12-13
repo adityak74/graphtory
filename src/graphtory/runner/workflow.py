@@ -8,12 +8,14 @@ from temporalio.exceptions import ActivityError, ApplicationError
 
 with workflow.unsafe.imports_passed_through():
     from graphtory.plan import GATE_KINDS, Edge, Node, Plan
+    from graphtory.plugins import NODE_TIMEOUT_MAX_S
 
 TASK_QUEUE = "graphtory"
 SELF_GUARDED = {"team_review", "merge_gate"}
 _SHORT = timedelta(seconds=30)
 _RETRY3 = RetryPolicy(maximum_attempts=3)
 _HEARTBEAT = timedelta(seconds=60)  # activities beat every ~15s; a dead worker is noticed in a minute, not an hour
+_AGENT_LIMIT = timedelta(seconds=NODE_TIMEOUT_MAX_S + 600)  # above node_timeout(), so it is only a backstop
 MAX_IGNORED_EVENTS = 50              # per run: past this, ignored decisions are dropped (one summary event)
 MAX_EDGE_PAUSES = 3                  # per loop edge: the hard ceiling on human "resume"s
 MAX_RATE_WAITS = 6                   # automatic rate-limit waits per node visit before a human is asked
@@ -129,7 +131,7 @@ class TaskWorkflow:
                 res = await workflow.execute_activity(
                     "run_node", {"run_id": self.run_id, "node": node.model_dump(), "repo": repo,
                                  "mcp_url": mcp_url, "visit": visit},
-                    start_to_close_timeout=timedelta(hours=1), schedule_to_close_timeout=timedelta(hours=4),
+                    start_to_close_timeout=_AGENT_LIMIT, schedule_to_close_timeout=2 * _AGENT_LIMIT,
                     heartbeat_timeout=_HEARTBEAT, retry_policy=_RETRY3)
                 return res["status"], res["output"]
             except ActivityError as e:

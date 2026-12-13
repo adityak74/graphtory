@@ -3,7 +3,7 @@ import os
 import re
 import sys
 
-from graphtory.plugins import AgentResult, CapExceeded, RateLimited, parse_verdict
+from graphtory.plugins import AgentResult, CapExceeded, RateLimited, node_timeout, parse_verdict
 
 REVIEW_KINDS = {"review", "adversarial_review"}
 SUFFIX = "\n\nEnd your reply with a final line exactly `VERDICT: PASS` or `VERDICT: FAIL`."
@@ -120,7 +120,7 @@ class ClaudeAdapter:
         async def collect():
             return [m async for m in query(prompt=prompt + (SUFFIX if review else ""), options=options)]
 
-        limit = float(os.environ.get("GRAPHTORY_NODE_TIMEOUT_S") or 1800)  # same knob as the CLI adapters
+        limit = node_timeout()  # same knob as the CLI adapters
         try:
             msgs = await asyncio.wait_for(collect(), limit)
         except asyncio.TimeoutError:

@@ -175,3 +175,14 @@ def test_bugfix_planning_nodes_are_told_not_to_implement():
 
     prompts = {n.id: n.prompt for n in bugfix_plan("a" * 32, "t", "pytest -q").nodes}
     assert READ_ONLY in prompts["proposal"] and READ_ONLY in prompts["context"] and READ_ONLY not in prompts["build"]
+
+
+def test_node_timeout_stays_below_the_activity_limit(monkeypatch):
+    """If Temporal gave up first it would start a retry next to the still-running agent, and fail the run on the third."""
+    from graphtory.plugins import NODE_TIMEOUT_MAX_S, node_timeout
+    from graphtory.runner.workflow import _AGENT_LIMIT
+
+    monkeypatch.setenv("GRAPHTORY_NODE_TIMEOUT_S", "999999")
+    assert node_timeout() == NODE_TIMEOUT_MAX_S < _AGENT_LIMIT.total_seconds()
+    monkeypatch.setenv("GRAPHTORY_NODE_TIMEOUT_S", "3600")
+    assert node_timeout() == 3600

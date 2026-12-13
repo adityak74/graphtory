@@ -11,13 +11,18 @@ VERDICT = "End your reply with a final line `VERDICT: PASS` or `VERDICT: FAIL`."
 # a smaller model otherwise implements the whole fix while "planning", runs past the node limit, and build redoes it
 READ_ONLY = "Do not create or edit files and do not implement the fix: a later step does that. Put your answer in your reply, briefly."
 
+# A cut-off build restarts with no memory, so only file edits survive: a local model that investigated first, then
+# wrote a test, then fixed, spent two hours without editing anything.
+BUILD_ORDER = ("The plan is approved and the earlier outputs already locate the cause. Check the worktree for changes a "
+               "cut-off session left, then edit the code early with the minimal fix, and only then add a test and run it.")
+
 
 def bugfix_plan(task_id: str, title: str, test_cmd: str, agent: str = "claude") -> Plan:
     g = Graph(task_id, title)
     g.node("proposal", "proposal", agent=agent, prompt=f"Write a short spec for the fix: {title}. Cover root cause, approach and risks. {READ_ONLY}")
     g.node("context", "context", agent=agent, prompt=f"Gather the code context relevant to: {title}. List the files and functions involved. {READ_ONLY}")
     g.node("plan_gate", "plan_gate")
-    g.node("build", "build", agent=agent, prompt=f"Fix: {title}. Write a failing test first, then the minimal fix that makes it pass.")
+    g.node("build", "build", agent=agent, prompt=f"Fix: {title}. {BUILD_ORDER}")
     g.node("review", "review", agent=agent, prompt=f"Review the change against the proposal for: {title}. {VERDICT}")
     g.node("adversarial_review", "adversarial_review", agent=agent, prompt=f"Try to break the change for: {title}. Look for edge cases and regressions. {VERDICT}")
     g.node("pr", "pr", agent=agent, prompt=f"Summarise the change for: {title} as a pull request description.")
