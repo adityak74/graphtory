@@ -168,3 +168,10 @@ def test_adapter_refuses_non_darwin_unless_overridden(monkeypatch):
         build_options(node, "/tmp/w", "http://x")
     monkeypatch.setenv("GRAPHTORY_SANDBOX_UNTESTED_OK", "1")
     build_options(node, "/tmp/w", "http://x")
+
+
+def test_bugfix_planning_nodes_are_told_not_to_implement():
+    from graphtory.templates.bugfix import READ_ONLY, bugfix_plan
+
+    prompts = {n.id: n.prompt for n in bugfix_plan("a" * 32, "t", "pytest -q").nodes}
+    assert READ_ONLY in prompts["proposal"] and READ_ONLY in prompts["context"] and READ_ONLY not in prompts["build"]
