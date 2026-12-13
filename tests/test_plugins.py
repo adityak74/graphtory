@@ -66,6 +66,9 @@ def test_to_result():
         to_result(False, _msgs(error="billing_error"))
     with pytest.raises(CapExceeded, match="http 429"):
         to_result(False, _msgs(is_error=True, api_error_status=429))
+    with pytest.raises(CapExceeded, match="memory limit"):  # server abort sent as normal text is not a pass
+        to_result(False, _msgs("\n\n[Error: Request aborted: process memory limit exceeded (usage 46.1 GB)]"))
+    assert to_result(False, _msgs("the log said [Error: Request aborted] earlier")).status == "pass"
     with pytest.raises(CapExceeded, match="output token cap"):  # a cut-off reply is retried, not a failed build
         to_result(False, _msgs("", is_error=True, result="API Error: Claude's response exceeded the 8000 output token maximum."))
 

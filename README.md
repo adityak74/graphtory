@@ -41,6 +41,7 @@ export ANTHROPIC_DEFAULT_HAIKU_MODEL=$ANTHROPIC_MODEL
 export ANTHROPIC_DEFAULT_OPUS_MODEL=$ANTHROPIC_MODEL
 export GRAPHTORY_NODE_TIMEOUT_S=3600                 # end a stuck node; a retry starts it over, so be generous
 export CLAUDE_CODE_MAX_OUTPUT_TOKENS=32000           # cap one reply
+export CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000        # compact before the context outgrows the machine
 export GRAPHTORY_MAX_MODEL_CALLS=1                   # one request at a time on one box
 
 uv run graphtory worker &  uv run graphtory mcp &  uv run graphtory ui &

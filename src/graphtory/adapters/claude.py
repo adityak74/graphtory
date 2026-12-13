@@ -30,6 +30,9 @@ def to_result(review: bool, messages) -> AgentResult:
             if m.api_error_status == 429:
                 raise RateLimited(f"http {m.api_error_status}")
     out = "\n".join(texts)
+    # oMLX reports a memory abort as ordinary reply text with no error flag; it would otherwise count as a pass
+    if texts and texts[-1].lstrip().startswith("[Error: Request aborted"):
+        raise RateLimited(texts[-1].strip()[:200])
     if final is None:
         return AgentResult("fail", out or "no result message from SDK")
     cost = final.total_cost_usd or 0.0
