@@ -17,8 +17,8 @@ export ANTHROPIC_DEFAULT_HAIKU_MODEL=$ANTHROPIC_MODEL    # the harness makes sma
 export ANTHROPIC_DEFAULT_OPUS_MODEL=$ANTHROPIC_MODEL
 
 # bounds for a model that can stall or ramble (see below)
-export GRAPHTORY_NODE_TIMEOUT_S=600
-export CLAUDE_CODE_MAX_OUTPUT_TOKENS=8000
+export GRAPHTORY_NODE_TIMEOUT_S=3600
+export CLAUDE_CODE_MAX_OUTPUT_TOKENS=32000
 export GRAPHTORY_MAX_MODEL_CALLS=1
 
 uv run graphtory worker
@@ -33,11 +33,11 @@ The `usd` cost Graphtory records is Claude list pricing applied to your local to
 
 | Variable | What it bounds | Default | Local advice |
 |---|---|---|---|
-| `GRAPHTORY_NODE_TIMEOUT_S` | One agent call (a whole node's model session) | 1800 | 600 |
-| `CLAUDE_CODE_MAX_OUTPUT_TOKENS` | One model reply | the harness's own | 8000 |
+| `GRAPHTORY_NODE_TIMEOUT_S` | One agent call (a whole node's model session) | 1800 | 3600 for a real repo (600 suits a toy) |
+| `CLAUDE_CODE_MAX_OUTPUT_TOKENS` | One model reply | the harness's own | 32000 |
 | `GRAPHTORY_MAX_MODEL_CALLS` | Concurrent agent calls per worker process | 8 | 1 for one GPU (see below) |
 
-A local model sometimes stalls or rambles. In our first multi-run attempt, a single request held the one model for about 6.5 minutes, then reported about 30k completion tokens, and the other runs queued behind it. Without a timeout the adapter would wait forever. With one, the call ends and the node raises `RateLimited`: the workflow waits on a durable timer, retries **the same node** (no loop back to build), and pauses for a human after 6 waits. So a stall costs minutes, not a wasted build.
+A local model sometimes stalls or rambles. In our first multi-run attempt, a single request held the one model for about 6.5 minutes, then reported about 30k completion tokens, and the other runs queued behind it. Without a timeout the adapter would wait forever. With one, the call ends and the node raises `RateLimited`: the workflow waits on a durable timer, retries **the same node** (no loop back to build), and pauses for a human after 6 waits. The retry starts the node from scratch: the agent keeps no memory of the cut-off session. On a large repo (SWE-bench Lite instances) a single `build` ran over 40 minutes, so a 600 or 1500 s limit restarted it again and again, and an 8000-token reply cap ended one after 42 minutes. Size both limits for your slowest node, not for a stall.
 
 The cap on concurrent calls is per worker process. Two workers on one machine each get their own cap.
 
