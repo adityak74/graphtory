@@ -20,6 +20,7 @@ export ANTHROPIC_DEFAULT_OPUS_MODEL=$ANTHROPIC_MODEL
 export GRAPHTORY_NODE_TIMEOUT_S=3600
 export CLAUDE_CODE_MAX_OUTPUT_TOKENS=32000
 export CLAUDE_CODE_AUTO_COMPACT_WINDOW=160000
+export CLAUDE_CODE_EXTRA_BODY='{"thinking":{"type":"enabled","budget_tokens":4096}}'
 export GRAPHTORY_MAX_MODEL_CALLS=1
 
 uv run graphtory worker
@@ -41,6 +42,8 @@ The `usd` cost Graphtory records is Claude list pricing applied to your local to
 A local model sometimes stalls or rambles. In our first multi-run attempt, a single request held the one model for about 6.5 minutes, then reported about 30k completion tokens, and the other runs queued behind it. Without a timeout the adapter would wait forever. With one, the call ends and the node raises `RateLimited`: the workflow waits on a durable timer, retries **the same node** (no loop back to build), and pauses for a human after 6 waits. The retry starts the node from scratch: the agent keeps no memory of the cut-off session. On a large repo (SWE-bench Lite instances) a single `build` ran over 40 minutes, so a 600 or 1500 s limit restarted it again and again, and an 8000-token reply cap ended one after 42 minutes. Size both limits for your slowest node, not for a stall.
 
 Set `CLAUDE_CODE_AUTO_COMPACT_WINDOW` too. The harness does not know a local model's limit: one session reached 244k tokens without compacting, and oMLX (35B model, 58 GB cap) aborted the request with `process memory limit exceeded`. oMLX sends that as ordinary reply text, so the adapter looks for it and retries the node. The harness subtracts the output cap from this window: at 100000 (with 32000 for output) it compacted at about 68k, five times in one node, which never finished. 160000 compacts near 128k.
+
+Cap the model's thinking with `CLAUDE_CODE_EXTRA_BODY`. Qwen4-35B can loop inside its thinking until the reply cap: in one `build` node, 6 of 36 replies each spent 32000 tokens on mostly repeated lines, about 45 of its 60 minutes, and it edited nothing. Claude Code sends `adaptive` thinking for a model it does not know, ignoring the SDK's budget and `MAX_THINKING_TOKENS`, so the budget has to go in the extra request body. oMLX honors it.
 
 The cap on concurrent calls is per worker process. Two workers on one machine each get their own cap.
 
