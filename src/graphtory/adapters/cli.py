@@ -14,7 +14,7 @@ import signal
 import tempfile
 
 from graphtory.adapters.claude import REVIEW_KINDS, SUFFIX
-from graphtory.plugins import AgentResult, parse_verdict
+from graphtory.plugins import AgentResult, parse_verdict, node_timeout
 
 _BASE = r"PATH|HOME|LANG|LC_.*|TERM|TMPDIR|USER|LOGNAME|SHELL"
 
@@ -32,7 +32,7 @@ async def _exec(argv: list[str], workdir: str, env: dict, stdin: str | None = No
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     try:
         out, _ = await asyncio.wait_for(p.communicate(stdin.encode() if stdin is not None else None),
-                                        float(os.environ.get("GRAPHTORY_NODE_TIMEOUT_S") or 1800))
+                                        node_timeout())
     except asyncio.TimeoutError:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(p.pid, signal.SIGKILL)

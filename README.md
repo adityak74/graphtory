@@ -39,8 +39,9 @@ export ANTHROPIC_MODEL=Qwen4-35B-A3B-4bit
 export ANTHROPIC_DEFAULT_SONNET_MODEL=$ANTHROPIC_MODEL
 export ANTHROPIC_DEFAULT_HAIKU_MODEL=$ANTHROPIC_MODEL
 export ANTHROPIC_DEFAULT_OPUS_MODEL=$ANTHROPIC_MODEL
-export GRAPHTORY_NODE_TIMEOUT_S=600                  # end a stuck model call
-export CLAUDE_CODE_MAX_OUTPUT_TOKENS=8000            # cap one reply
+export GRAPHTORY_NODE_TIMEOUT_S=3600                 # end a stuck node; a retry starts it over, so be generous
+export CLAUDE_CODE_MAX_OUTPUT_TOKENS=32000           # cap one reply
+export CLAUDE_CODE_AUTO_COMPACT_WINDOW=160000        # compact before the context outgrows the machine
 export GRAPHTORY_MAX_MODEL_CALLS=1                   # one request at a time on one box
 
 uv run graphtory worker &  uv run graphtory mcp &  uv run graphtory ui &
@@ -69,7 +70,7 @@ Seconds per node on the 517 s run:
 
 What we learned, and what Graphtory now does about it:
 
-- **A stalled call can't stall the run.** `GRAPHTORY_NODE_TIMEOUT_S` ends a call that never returns. The node raises `RateLimited`, the workflow waits on a durable timer and retries the same node, and after 6 waits it pauses for a human. A stall costs minutes, not a rebuild. Seen in live runs: a 600 s timeout, a 37 s wait, then the same node ran again.
+- **A stalled call can't stall the run.** `GRAPHTORY_NODE_TIMEOUT_S` ends a call that never returns. The node raises `RateLimited`, the workflow waits on a durable timer and retries the same node, and after 6 waits it pauses for a human. A retry starts that node from scratch, so set the limit well above your longest node: 600 s suited a toy repo and cut real builds off. Seen in live runs: a 600 s timeout, a 37 s wait, then the same node ran again.
 - **One machine, one model.** Three runs at once on one box were not faster than three in a row (about 26 minutes serial; with three at once one run finished in 21.5 minutes and the others were still timing out at 30). Run one at a time with `GRAPHTORY_MAX_MODEL_CALLS=1`.
 - **You can see where time goes.** Every finished node records its wall seconds, and `scripts/local_bench.py` measures your own box.
 

@@ -8,12 +8,14 @@ def new_task_id() -> str:
 
 
 VERDICT = "End your reply with a final line `VERDICT: PASS` or `VERDICT: FAIL`."
+# a smaller model otherwise implements the whole fix while "planning", runs past the node limit, and build redoes it
+READ_ONLY = "Do not create or edit files and do not implement the fix: a later step does that. Put your answer in your reply, briefly."
 
 
 def bugfix_plan(task_id: str, title: str, test_cmd: str, agent: str = "claude") -> Plan:
     g = Graph(task_id, title)
-    g.node("proposal", "proposal", agent=agent, prompt=f"Write a short spec for the fix: {title}. Cover root cause, approach and risks.")
-    g.node("context", "context", agent=agent, prompt=f"Gather the code context relevant to: {title}. List the files and functions involved.")
+    g.node("proposal", "proposal", agent=agent, prompt=f"Write a short spec for the fix: {title}. Cover root cause, approach and risks. {READ_ONLY}")
+    g.node("context", "context", agent=agent, prompt=f"Gather the code context relevant to: {title}. List the files and functions involved. {READ_ONLY}")
     g.node("plan_gate", "plan_gate")
     g.node("build", "build", agent=agent, prompt=f"Fix: {title}. Write a failing test first, then the minimal fix that makes it pass.")
     g.node("review", "review", agent=agent, prompt=f"Review the change against the proposal for: {title}. {VERDICT}")

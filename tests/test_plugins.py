@@ -66,6 +66,11 @@ def test_to_result():
         to_result(False, _msgs(error="billing_error"))
     with pytest.raises(CapExceeded, match="http 429"):
         to_result(False, _msgs(is_error=True, api_error_status=429))
+    with pytest.raises(CapExceeded, match="memory limit"):  # server abort sent as normal text is not a pass
+        to_result(False, _msgs("\n\n[Error: Request aborted: process memory limit exceeded (usage 46.1 GB)]"))
+    assert to_result(False, _msgs("the log said [Error: Request aborted] earlier")).status == "pass"
+    with pytest.raises(CapExceeded, match="output token cap"):  # a cut-off reply is retried, not a failed build
+        to_result(False, _msgs("", is_error=True, result="API Error: Claude's response exceeded the 8000 output token maximum."))
 
 
 def test_claude_options(monkeypatch):
@@ -163,3 +168,21 @@ def test_adapter_refuses_non_darwin_unless_overridden(monkeypatch):
         build_options(node, "/tmp/w", "http://x")
     monkeypatch.setenv("GRAPHTORY_SANDBOX_UNTESTED_OK", "1")
     build_options(node, "/tmp/w", "http://x")
+
+
+def test_bugfix_planning_nodes_are_told_not_to_implement():
+    from graphtory.templates.bugfix import READ_ONLY, bugfix_plan
+
+    prompts = {n.id: n.prompt for n in bugfix_plan("a" * 32, "t", "pytest -q").nodes}
+    assert READ_ONLY in prompts["proposal"] and READ_ONLY in prompts["context"] and READ_ONLY not in prompts["build"]
+
+
+def test_node_timeout_stays_below_the_activity_limit(monkeypatch):
+    """If Temporal gave up first it would start a retry next to the still-running agent, and fail the run on the third."""
+    from graphtory.plugins import NODE_TIMEOUT_MAX_S, node_timeout
+    from graphtory.runner.workflow import _AGENT_LIMIT
+
+    monkeypatch.setenv("GRAPHTORY_NODE_TIMEOUT_S", "999999")
+    assert node_timeout() == NODE_TIMEOUT_MAX_S < _AGENT_LIMIT.total_seconds()
+    monkeypatch.setenv("GRAPHTORY_NODE_TIMEOUT_S", "3600")
+    assert node_timeout() == 3600

@@ -15,6 +15,15 @@ class AgentResult:
     cost_usd: float = 0.0  # what the SDK reported for this call; 0 when unknown
 
 
+# One agent call may not outlast this. The workflow's activity limit sits above it, so the adapter's timer always
+# fires first and stops its own agent; the other way round Temporal starts a retry beside a still-running agent.
+NODE_TIMEOUT_MAX_S = 4 * 3600
+
+
+def node_timeout() -> float:
+    return min(float(os.environ.get("GRAPHTORY_NODE_TIMEOUT_S") or 1800), NODE_TIMEOUT_MAX_S)
+
+
 class CapExceeded(Exception):
     """Budget or SDK credit cap hit. A human must resume the run."""
     kind = "cap"

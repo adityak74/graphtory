@@ -3,7 +3,7 @@ import os
 import re
 import sys
 
-from graphtory.plugins import AgentResult, CapExceeded, RateLimited, parse_verdict
+from graphtory.plugins import AgentResult, CapExceeded, RateLimited, node_timeout, parse_verdict
 
 REVIEW_KINDS = {"review", "adversarial_review"}
 SUFFIX = "\n\nEnd your reply with a final line exactly `VERDICT: PASS` or `VERDICT: FAIL`."
@@ -30,10 +30,16 @@ def to_result(review: bool, messages) -> AgentResult:
             if m.api_error_status == 429:
                 raise RateLimited(f"http {m.api_error_status}")
     out = "\n".join(texts)
+    # oMLX reports a memory abort as ordinary reply text with no error flag; it would otherwise count as a pass
+    if texts and texts[-1].lstrip().startswith("[Error: Request aborted"):
+        raise RateLimited(texts[-1].strip()[:200])
     if final is None:
         return AgentResult("fail", out or "no result message from SDK")
     cost = final.total_cost_usd or 0.0
     if final.is_error:
+        # a reply cut off by the output-token cap says nothing about the code; retry the same node, don't fail the run
+        if "output token maximum" in (final.result or "") + out:
+            raise RateLimited("model reply exceeded the output token cap (CLAUDE_CODE_MAX_OUTPUT_TOKENS)")
         return AgentResult("fail", out or "; ".join(final.errors or []) or final.result or final.subtype, cost)
     return AgentResult(parse_verdict(out) if review else "pass", out, cost)
 
@@ -114,7 +120,7 @@ class ClaudeAdapter:
         async def collect():
             return [m async for m in query(prompt=prompt + (SUFFIX if review else ""), options=options)]
 
-        limit = float(os.environ.get("GRAPHTORY_NODE_TIMEOUT_S") or 1800)  # same knob as the CLI adapters
+        limit = node_timeout()  # same knob as the CLI adapters
         try:
             msgs = await asyncio.wait_for(collect(), limit)
         except asyncio.TimeoutError:
